@@ -11,6 +11,14 @@ function flag(name: string): boolean {
   return ['true', '1', 'yes'].includes((process.env[name] ?? '').trim().toLowerCase());
 }
 
+function bool(name: string, fallback: boolean): boolean {
+  const raw = (process.env[name] ?? '').trim().toLowerCase();
+  if (!raw) return fallback;
+  if (['true', '1', 'yes'].includes(raw)) return true;
+  if (['false', '0', 'no'].includes(raw)) return false;
+  throw new Error(`${name} must be true or false`);
+}
+
 function seconds(name: string, fallback: number): number {
   const value = Number(env(name, String(fallback)));
   if (!Number.isFinite(value) || value < 0) throw new Error(`${name} must be a number of seconds`);
@@ -52,6 +60,12 @@ export function loadConfig() {
     oidcClientId: devMode ? '' : env('OIDC_CLIENT_ID'),
     oidcClientSecret: devMode ? '' : env('OIDC_CLIENT_SECRET'),
     mfaClaim: mfaClaim(),
+    /** Session check (the lab's Authentication standard): the portal asks for offline_access, keeps the refresh token,
+     *  and refreshes it at most every OIDC_SESSION_CHECK_INTERVAL while the session is used. When the provider
+     *  refuses (signed out in the account console, user disabled), the session ends. Off: no offline_access, and
+     *  the sessions are independent of the provider. Never in development mode. */
+    sessionCheck: devMode ? false : bool('OIDC_SESSION_CHECK', true),
+    sessionCheckInterval: seconds('OIDC_SESSION_CHECK_INTERVAL', 300),
     /** Sensitive actions (the admin page): a login with a second factor at most AUTH_STEP_UP_MAX_AGE ago,
      *  and at most AUTH_STEP_UP_IDLE since the last sensitive action (each one renews it, like GitHub's sudo mode) */
     stepUpMaxAge: seconds('AUTH_STEP_UP_MAX_AGE', 3600),
@@ -60,7 +74,7 @@ export function loadConfig() {
     insecureDisableEmailVerification: flag('AUTH_INSECURE_DISABLE_EMAIL_VERIFICATION'),
     /** The portal's own sessions: signed out after this long without use, and at most this long in total
      *  (OWASP's idle and absolute timeouts, within NIST SP 800-63B-4's limits for logins with a second factor).
-     *  Apps can have their own limits in services.yml. Independent of the provider's session. */
+     *  Apps can have their own limits in services.yml. With the session check, the provider can end them earlier. */
     sessionIdle: seconds('AUTH_SESSION_IDLE', 30 * 60),
     sessionMax: seconds('AUTH_SESSION_MAX', 24 * 3600),
     /** Where users manage their account and 2FA (the account console of the realm) */

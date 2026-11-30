@@ -14,6 +14,7 @@ const cfg = loadConfig();
 if (cfg.insecureDisable2fa) console.warn('WARNING: AUTH_INSECURE_DISABLE_2FA is on: admin changes and services with mfa: required no longer need a second factor.');
 if (cfg.insecureDisableEmailVerification) console.warn('WARNING: AUTH_INSECURE_DISABLE_EMAIL_VERIFICATION is on: unverified email addresses are accepted.');
 
+if (!cfg.devMode && !cfg.sessionCheck) console.warn('OIDC_SESSION_CHECK is off: sessions continue when they are ended at the provider (e.g. a user who is disabled).');
 if (cfg.devMode) console.warn('DEVELOPMENT MODE (AUTH_DEV_MODE): no OIDC provider, anyone can sign in as anyone. Only on this computer.');
 
 const settings = new Settings(cfg.servicesFile, cfg.adminsFile, cfg.labDomain);
@@ -25,7 +26,14 @@ const caddy = () => {
 caddy();
 settings.onChange = caddy;
 
-const db = new Db(cfg.databaseFile);
+let db: Db;
+try {
+  db = new Db(cfg.databaseFile);
+} catch (error) {
+  // In development mode the database only holds test data: starting over is the easy way
+  if (cfg.devMode) throw new Error(`${(error as Error).message}. Development mode: delete dev/.work to start over.`);
+  throw error;
+}
 
 // The provider may not be reachable yet (e.g. both start at the same time): keep trying
 let oidc: Oidc | undefined;
@@ -56,7 +64,8 @@ const backup = () => {
 backup();
 setInterval(() => {
   const longest = settings.longestSession({ idle: cfg.sessionIdle, max: cfg.sessionMax });
-  db.purgeSessions(longest.idle, longest.max);
+  // Expired sessions: also end them at the provider, so its list of sessions (the account console) matches
+  for (const token of db.purgeSessions(longest.idle, longest.max)) void oidc?.revoke(token);
   backup();
 }, 3600_000).unref();
 setInterval(() => {

@@ -9,7 +9,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { Config } from './config.js';
 import type { Db, Id, SessionRow } from './db.js';
 import type { SessionLimits, Settings } from './settings.js';
-import type { Oidc } from './oidc.js';
+import type { LoginResult, Oidc } from './oidc.js';
 import type { Mail } from './mail.js';
 import { decide, isLabMember, safeReturnUrl, sessionValid, stepUpValid, type Membership, type Person } from './authz.js';
 import * as V from './views.js';
@@ -47,10 +47,38 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
     cfg.devMode ? (raw?.startsWith(`${cfg.portalUrl}/`) ? raw : portal('/')) : safeReturnUrl(raw, cfg.labDomain);
 
   const defaults = { idle: cfg.sessionIdle, max: cfg.sessionMax };
-  /** The signed-in person, or null. The portal keeps its own sessions, independent of the provider's: they end
-   *  after AUTH_SESSION_IDLE without use, after AUTH_SESSION_MAX, or on sign-out here. An app may have its own limits
-   *  (services.yml): then the session counts for that app under those limits. */
-  function session(c: Context, limits: SessionLimits = defaults): SessionRow | null {
+  /** Session checks in progress, per session: concurrent requests wait for the same check */
+  const checks = new Map<string, Promise<boolean>>();
+  /** The session check (OIDC_SESSION_CHECK): at most every OIDC_SESSION_CHECK_INTERVAL, ask the provider whether the
+   *  session still exists (refresh the offline token). False: the provider ended it. */
+  function stillValidAtProvider(row: SessionRow): Promise<boolean> {
+    if (!oidc || !row.refresh_token || now() - row.checked_at < cfg.sessionCheckInterval) return Promise.resolve(true);
+    let check = checks.get(row.id);
+    if (!check) {
+      check = oidc
+        .check(row.refresh_token)
+        .then((result) => {
+          if (result.status === 'ended') return false;
+          if (result.status === 'unreachable') console.warn(`Session check: the provider can't be reached, the session stays (${result.reason})`);
+          db.checkedSession(row.id, result.status === 'valid' ? result.refreshToken : row.refresh_token);
+          return true;
+        })
+        .finally(() => checks.delete(row.id));
+      checks.set(row.id, check);
+    }
+    return check;
+  }
+
+  /** Ends sessions at the provider too (their offline tokens), without waiting */
+  const revoke = (tokens: string[]) => {
+    for (const token of tokens) if (token) void oidc?.revoke(token);
+  };
+
+  /** The signed-in person, or null. The portal keeps its own sessions: they end after AUTH_SESSION_IDLE without
+   *  use, after AUTH_SESSION_MAX, or on sign-out here. An app may have its own limits (services.yml): then the
+   *  session counts for that app under those limits. With the session check, they also end when the provider
+   *  ends the session (signed out in the account console, user disabled). */
+  async function session(c: Context, limits: SessionLimits = defaults): Promise<SessionRow | null> {
     const token = getCookie(c, SESSION_COOKIE);
     if (!token) return null;
     const id = hash(token);
@@ -59,9 +87,14 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
     const t = now();
     if (!sessionValid(row, t, settings.longestSession(defaults))) {
       db.deleteSession(id); // expired for every app
+      revoke([row.refresh_token]);
       return null;
     }
     if (!sessionValid(row, t, limits)) return null; // expired for this app (sign in again)
+    if (!(await stillValidAtProvider(row))) {
+      db.deleteSession(id); // ended at the provider
+      return null;
+    }
     if (t - row.last_seen > 60) db.touchSession(id);
     return row;
   }
@@ -119,13 +152,13 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
   app.get('/health', (c) => c.text('ok'));
 
   // ---- Authorization endpoint for Caddy (forward_auth): only reachable from Caddy, not through the portal's site
-  app.get('/auth', (c) => {
+  app.get('/auth', async (c) => {
     const host = (c.req.header('X-Forwarded-Host') ?? '').toLowerCase();
     const uri = c.req.header('X-Forwarded-Uri') ?? '/';
     const service = settings.serviceForHost(host);
     if (!service) return c.text('Unknown service', 403);
     const original = `https://${host}${uri.startsWith('/') ? uri : '/'}`;
-    const s = session(c, { idle: service.sessionIdle ?? cfg.sessionIdle, max: service.sessionMax ?? cfg.sessionMax });
+    const s = await session(c, { idle: service.sessionIdle ?? cfg.sessionIdle, max: service.sessionMax ?? cfg.sessionMax });
     const decision = decide(service, s ? person(s) : null, membership, rules);
     switch (decision.result) {
       case 'allow':
@@ -172,6 +205,7 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
       console.error(`Login failed: ${(error as Error).message}`);
       return c.html(<V.Message ctx={ctx()} title="Sign-in failed"><p>Please <a href="/login">try again</a>.</p></V.Message>, 400);
     }
+    warnIfProviderShorter(result.refreshExpiresIn);
     return signIn(c, result, login.rd, !!login.step_up);
   });
 
@@ -185,16 +219,29 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
     const mfa = body.mfa === 'on';
     return signIn(
       c,
-      { iss: DEV_ISSUER, sub: email, email, emailVerified: true, hasMfa: mfa, authAt: t, idToken: '' },
+      { iss: DEV_ISSUER, sub: email, email, emailVerified: true, hasMfa: mfa, authAt: t, idToken: '', refreshToken: '' },
       returnUrl(String(body.rd ?? '')),
       body.step_up === '1',
     );
   });
 
+  /** The provider's offline session must last as long as the portal's longest session (the client's offline session
+   *  settings in Keycloak), or sessions of apps with longer limits end early: a warning, once */
+  let warnedShorter = false;
+  function warnIfProviderShorter(refreshExpiresIn: number) {
+    const longest = settings.longestSession(defaults);
+    if (warnedShorter || !cfg.sessionCheck || !refreshExpiresIn || refreshExpiresIn >= Math.min(longest.idle, longest.max)) return;
+    warnedShorter = true;
+    console.warn(
+      `WARNING: the provider keeps a session ${refreshExpiresIn} s without use, the portal up to ${longest.idle} s: ` +
+        `sessions end early. Set the client's offline session idle and max in Keycloak to at least the longest in services.yml.`,
+    );
+  }
+
   /** A new session after a login (with the provider, or in development mode) */
   function signIn(
     c: Context,
-    result: { iss: string; sub: string; email: string; emailVerified: boolean; hasMfa: boolean; authAt: number; idToken: string },
+    result: Omit<LoginResult, 'refreshExpiresIn'>,
     rd: string,
     stepUp: boolean,
   ) {
@@ -203,22 +250,29 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
     joinByInvitation(id, result.email, result.emailVerified);
     // A new session (a new cookie value) at every login
     const old = getCookie(c, SESSION_COOKIE);
-    if (old) db.deleteSession(hash(old));
+    const oldRow = old ? db.getSession(hash(old)) : undefined;
+    if (oldRow) {
+      db.deleteSession(oldRow.id);
+      revoke([oldRow.refresh_token]);
+    }
     const token = randomBytes(32).toString('base64url');
     const t = now();
     db.insertSession({
       id: hash(token), ...id, email: result.email, email_verified: result.emailVerified ? 1 : 0,
-      has_mfa: result.hasMfa ? 1 : 0, auth_at: result.authAt, step_up_at: t, id_token: result.idToken, created_at: t, last_seen: t,
+      has_mfa: result.hasMfa ? 1 : 0, auth_at: result.authAt, step_up_at: t, id_token: result.idToken,
+      refresh_token: result.refreshToken, checked_at: t, created_at: t, last_seen: t,
     });
     setCookie(c, SESSION_COOKIE, token, { domain: cookieDomain, path: '/', httpOnly: true, secure, sameSite: 'Lax', maxAge: settings.longestSession(defaults).max });
     if (stepUp && !result.hasMfa && !cfg.insecureDisable2fa) return c.redirect(portal(`/mfa?rd=${encodeURIComponent(rd)}&retried=1`), 302);
     return c.redirect(rd, 302);
   }
 
-  app.post('/logout', (c) => {
+  app.post('/logout', async (c) => {
     const token = getCookie(c, SESSION_COOKIE);
     const row = token ? db.getSession(hash(token)) : undefined;
     if (token) db.deleteSession(hash(token));
+    // The offline session at the provider: a sign-out there (below) doesn't end it
+    if (row?.refresh_token) await oidc?.revoke(row.refresh_token);
     deleteCookie(c, SESSION_COOKIE, { domain: cookieDomain, path: '/', secure });
     if (!row || !oidc) return c.redirect('/signed-out', 302);
     return c.redirect(oidc.endSessionUrl(row.id_token, portal('/signed-out')), 302);
@@ -242,8 +296,8 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
     );
   };
 
-  app.get('/', (c) => {
-    const s = session(c);
+  app.get('/', async (c) => {
+    const s = await session(c);
     if (!s) return c.html(<V.Welcome ctx={ctx()} />);
     if (!isMember(s)) return c.html(notMember(s));
     const admin = isAdmin(s);
@@ -252,16 +306,16 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
   });
 
   // Why a service refused: not a member (request membership), or admins only
-  app.get('/access', (c) => {
-    const s = session(c);
+  app.get('/access', async (c) => {
+    const s = await session(c);
     if (!s) return c.redirect(loginUrl(portal('/')), 302);
     const name = settings.services.find((sv) => sv.id === c.req.query('service'))?.name ?? 'This service';
     if (!isMember(s)) return c.html(notMember(s, name), 403);
     return c.html(<V.Message ctx={ctx(s)} title="No access"><p>{name} is only for lab admins.</p></V.Message>, 403);
   });
 
-  app.get('/mfa', (c) => {
-    const s = session(c);
+  app.get('/mfa', async (c) => {
+    const s = await session(c);
     const rd = returnUrl(c.req.query('rd'));
     const service = settings.serviceForHost(new URL(rd).hostname);
     return c.html(<V.NeedsMfa ctx={ctx(s)} serviceName={service?.name ?? 'This service'} retryUrl={loginUrl(rd, true)} afterRetry={c.req.query('retried') === '1'} />);
@@ -269,7 +323,7 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
 
   // ---- Membership requests
   app.post('/request', async (c) => {
-    const s = session(c);
+    const s = await session(c);
     if (!s) return c.redirect(loginUrl(portal('/')), 302);
     const id = idOf(s);
     const last = db.lastRequestOf(id);
@@ -294,7 +348,7 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
 
   // ---- Admin
   async function admin(c: Context): Promise<SessionRow | Response> {
-    const s = session(c);
+    const s = await session(c);
     if (!s) return c.redirect(loginUrl(portal('/admin'), true), 302);
     if (!isAdmin(s)) return c.html(<V.Message ctx={ctx(s)} title="No access"><p>The admin page is only for lab admins.</p></V.Message>, 403);
     return s;
@@ -415,7 +469,7 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
     const id = { iss: String(body.iss ?? ''), sub: String(body.sub ?? '') };
     const user = db.getUser(id);
     if (user && db.removeMember(id)) {
-      db.deleteSessionsOf(id); // takes effect immediately
+      revoke(db.deleteSessionsOf(id)); // takes effect immediately
       db.log(adminName(s), 'removed', user.email);
     }
     return c.redirect('/admin', 302);

@@ -3,23 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfig } from '../src/config.ts';
+import { configWith } from './helpers.ts';
 import { createApp, DEV_ISSUER } from '../src/app.tsx';
 import { Db } from '../src/db.ts';
 import { Settings } from '../src/settings.ts';
 import { Mail } from '../src/mail.ts';
-
-/** loadConfig with only these settings in the environment */
-function configWith(vars: Record<string, string>) {
-  const saved = { ...process.env };
-  for (const k of Object.keys(process.env)) if (/^(AUTH_|PORTAL_|LAB_|OIDC_|SMTP_)/.test(k)) delete process.env[k];
-  Object.assign(process.env, vars);
-  try {
-    return loadConfig();
-  } finally {
-    process.env = saved;
-  }
-}
 
 test('development mode: only when listening on localhost', () => {
   assert.throws(() => configWith({ AUTH_DEV_MODE: 'true', PORTAL_LISTEN_HOST: '0.0.0.0' }), /only allowed when the portal listens on localhost/);

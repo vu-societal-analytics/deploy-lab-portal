@@ -1,5 +1,6 @@
 // The end-to-end test of the lab portal, in a browser: login, membership (requests, invitations), access per
-// service, 2FA, sign-out (and independence from the provider's session), the API bypass, and settings reloads. Run by ./run.sh, which
+// service, 2FA, sign-out (and independence from the provider's sign-in session), the session check (sessions
+// ended at the provider end in the portal too), the API bypass, and settings reloads. Run by ./run.sh, which
 // starts Keycloak (realm.json), Mailpit, the portal and Caddy first.
 const { chromium } = require('playwright');
 const crypto = require('node:crypto');
@@ -59,14 +60,22 @@ async function mails(to) {
   return (await r.json()).messages ?? [];
 }
 
-async function kcAdmin(method, path) {
+async function kcAdmin(method, path, body) {
   const t = await fetch(`${KC}/realms/master/protocol/openid-connect/token`, {
     method: 'POST',
     body: new URLSearchParams({ grant_type: 'password', client_id: 'admin-cli', username: 'admin', password: 'admin-e2e' }),
     signal: AbortSignal.timeout(10000),
   }).then((r) => r.json());
-  const r = await fetch(`${KC}/admin/realms/test${path}`, { method, headers: { Authorization: `Bearer ${t.access_token}` }, signal: AbortSignal.timeout(10000) });
-  return r.status === 204 ? null : r.json();
+  const headers = { Authorization: `Bearer ${t.access_token}`, 'Content-Type': 'application/json' };
+  const r = await fetch(`${KC}/admin/realms/test${path}`, { method, headers, body: body && JSON.stringify(body), signal: AbortSignal.timeout(10000) });
+  return r.status === 204 || r.status === 201 ? null : r.json();
+}
+
+/** The provider's offline sessions of a user for the portal (the session check) */
+async function offlineSessions(email) {
+  const user = (await kcAdmin('GET', `/users?email=${encodeURIComponent(email)}&exact=true`))[0];
+  const client = (await kcAdmin('GET', '/clients?clientId=lab-portal'))[0];
+  return kcAdmin('GET', `/users/${user.id}/offline-sessions/${client.id}`);
 }
 
 /** Test services: answer with what they received from Caddy */
@@ -110,6 +119,8 @@ setTimeout(() => {
   echo('notes', 9001);
   echo('secret', 9002);
   echo('admintool', 9003);
+  // Caddy has no health check: wait until it answers on 443 (with its certificate)
+  if (!(await until(async () => (await curl(`${PORTAL}/health`)).status === 200, 30000))) throw new Error('Caddy does not answer on https://lab.test');
   const browser = await chromium.launch({ args: ['--host-resolver-rules=MAP lab.test 127.0.0.1, MAP *.lab.test 127.0.0.1'] });
   const person = async () => (await browser.newContext({ ignoreHTTPSErrors: true })).newPage();
   const ids = {};
@@ -249,14 +260,49 @@ setTimeout(() => {
     // ---- Removing a member: at once
     await admin.goto(`${PORTAL}/admin`);
     await admin.locator('tr', { hasText: 'applicant@x.org' }).locator('button:has-text("Remove")').click();
+    check('... which also ends their session at the provider', !!(await until(async () => (await offlineSessions('applicant@x.org')).length === 0)));
     await applicant.goto('https://notes.lab.test/');
     // their session ended with the removal; the provider may still remember them, or ask for the password
     if (applicant.url().startsWith(KC)) await keycloakLogin(applicant, 'applicant@x.org');
     check('a removed member loses access at once', (await applicant.content()).includes('only for lab members'));
 
+    // ---- The session check: sessions ended at the provider end here too (within OIDC_SESSION_CHECK_INTERVAL)
+    check('a sign-in is listed at the provider, as an offline session (the account console shows it)', (await offlineSessions('other@x.org')).length >= 1);
+    // The user, in the account console: Device activity, "Sign out all devices"
+    await other.goto(`${KC}/realms/test/account/account-security/device-activity`);
+    const signOutAll = other.getByRole('button', { name: 'Sign out all devices' });
+    await other.locator('#password').or(signOutAll).first().waitFor({ timeout: 15000 });
+    if (await other.locator('#password').isVisible()) {
+      // the account console is at the provider itself: sign in there
+      if (await other.locator('#username').isVisible()) await other.fill('#username', 'other@x.org');
+      await other.fill('#password', PASSWORD);
+      await other.click('#kc-login');
+    }
+    await signOutAll.click();
+    await other.getByRole('dialog').getByRole('button', { name: /sign out|confirm|yes/i }).click();
+    await sleep(3000);
+    await other.goto('https://notes.lab.test/');
+    check('the user signs out all devices in the account console: signed out here too', other.url().startsWith(KC));
+    await keycloakLogin(other, 'other@x.org');
+    // An admin ends the session at the provider
+    const session = (await offlineSessions('other@x.org'))[0];
+    await kcAdmin('DELETE', `/sessions/${session.id}?isOffline=true`);
+    await sleep(3000);
+    await other.goto('https://notes.lab.test/');
+    check('an admin ends the session in Keycloak: signed out here too', other.url().startsWith(KC));
+    await keycloakLogin(other, 'other@x.org');
+    // An admin disables the user
+    const batch = (await kcAdmin('GET', '/users?email=batch@x.org&exact=true'))[0];
+    await kcAdmin('PUT', `/users/${batch.id}`, { ...batch, enabled: false });
+    await sleep(3000);
+    await batchUser.goto('https://notes.lab.test/');
+    check('a disabled user: signed out here too', batchUser.url().startsWith(KC));
+    await kcAdmin('PUT', `/users/${batch.id}`, { ...batch, enabled: true });
+
     // ---- Signing out, here and at the provider
     await invitee.click('button:has-text("Sign out")');
     await invitee.waitForURL(`${PORTAL}/signed-out`);
+    check('sign-out ends the offline session at the provider too', (await offlineSessions('invitee@x.org')).length === 0);
     await invitee.goto('https://notes.lab.test/');
     check('signed out: the next visit asks for the password again', invitee.url().startsWith(KC) && (await invitee.locator('#password').count()) === 1);
     await keycloakLogin(invitee, 'invitee@x.org');
@@ -266,14 +312,15 @@ setTimeout(() => {
     await invitee.goto('https://notes.lab.test/');
     check("signed out at the provider (e.g. by another app's sign-out): the portal session stays", (await json(invitee)).service === 'notes');
 
-    // ---- The portal's own session outlives the provider's (60 seconds idle in this realm)
-    console.log('... waiting 70 seconds (the provider session expires)');
+    // ---- The portal's session outlives the provider's sign-in session (60 seconds idle in this realm): the
+    //      offline session (the session check) has its own limits
+    console.log('... waiting 70 seconds (the provider sign-in session expires)');
     await sleep(70000);
     // First the app with its own 30-second idle limit (any visit counts as activity for all apps)
     await other.goto('https://brief.lab.test/');
     check("an app's own shorter limit (30 s idle): sign in again for that app", !other.url().startsWith('https://brief.lab.test'));
     await other.goto('https://notes.lab.test/');
-    check("the portal's session outlives the provider's, and the other apps keep it", (await json(other)).service === 'notes');
+    check("the portal's session outlives the provider's sign-in session, and the other apps keep it", (await json(other)).service === 'notes');
 
     // ---- The daily copy of the database
     check('a copy of the database is in backups/', fs.readdirSync(`${WORK}/backups`).some((f) => /^portal-\d{4}-\d{2}-\d{2}\.db$/.test(f)));

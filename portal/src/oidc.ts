@@ -1,5 +1,5 @@
 // The login with the OIDC provider, with openid-client: authorization code flow with PKCE, state and nonce;
-// sign-out. The portal keeps its own sessions after the login (like AmCAT and AnnoTinder).
+// sign-out; the session check (refreshing the offline token, and revoking it at sign-out).
 import * as client from 'openid-client';
 import type { Config, MfaClaim } from './config.js';
 
@@ -11,7 +11,14 @@ export type LoginResult = {
   hasMfa: boolean;
   authAt: number;
   idToken: string;
+  /** The offline refresh token (with the session check), or '' */
+  refreshToken: string;
+  /** How long the provider keeps the offline session without a refresh (seconds; 0: unknown or no limit) */
+  refreshExpiresIn: number;
 };
+
+/** The provider's answer to a session check: still valid (with the new refresh token), ended, or no answer */
+export type CheckResult = { status: 'valid'; refreshToken: string } | { status: 'ended' } | { status: 'unreachable'; reason: string };
 
 export function hasMfa(claims: Record<string, unknown>, mfa: MfaClaim): boolean {
   const value = claims[mfa.claim];
@@ -48,7 +55,7 @@ export class Oidc {
     const nonce = client.randomNonce();
     const params: Record<string, string> = {
       redirect_uri: this.redirectUri,
-      scope: 'openid email',
+      scope: this.cfg.sessionCheck ? 'openid email offline_access' : 'openid email',
       code_challenge: await client.calculatePKCECodeChallenge(verifier),
       code_challenge_method: 'S256',
       state,
@@ -71,6 +78,8 @@ export class Oidc {
     if (!claims) throw new Error('No ID token');
     const email = typeof claims.email === 'string' ? claims.email.toLowerCase() : '';
     if (!email) throw new Error('The ID token has no email address (scope email)');
+    if (this.cfg.sessionCheck && !tokens.refresh_token)
+      throw new Error('The provider gave no refresh token: allow the scope offline_access for this client, or set OIDC_SESSION_CHECK=false');
     return {
       iss: claims.iss,
       sub: claims.sub,
@@ -79,7 +88,31 @@ export class Oidc {
       hasMfa: hasMfa(claims, this.cfg.mfaClaim),
       authAt: typeof claims.auth_time === 'number' ? claims.auth_time : Math.floor(Date.now() / 1000),
       idToken: tokens.id_token!,
+      refreshToken: this.cfg.sessionCheck ? tokens.refresh_token! : '',
+      refreshExpiresIn: typeof tokens.refresh_expires_in === 'number' ? tokens.refresh_expires_in : 0,
     };
+  }
+
+  /** The session check: does the provider still accept the refresh token? Only an explicit refusal
+   *  (invalid_grant) ends the session; when the provider can't be reached, the session stays. */
+  async check(refreshToken: string): Promise<CheckResult> {
+    try {
+      const tokens = await client.refreshTokenGrant(this.config, refreshToken);
+      return { status: 'valid', refreshToken: tokens.refresh_token ?? refreshToken };
+    } catch (error) {
+      if (error instanceof client.ResponseBodyError && error.error === 'invalid_grant') return { status: 'ended' };
+      return { status: 'unreachable', reason: (error as Error).message };
+    }
+  }
+
+  /** Ends the provider's offline session of this sign-in (at sign-out). Best effort: errors are only logged. */
+  async revoke(refreshToken: string) {
+    if (!refreshToken) return;
+    try {
+      await client.tokenRevocation(this.config, refreshToken, { token_type_hint: 'refresh_token' });
+    } catch (error) {
+      console.warn(`Revoking a refresh token failed: ${(error as Error).message}`);
+    }
   }
 
   endSessionUrl(idToken: string, postLogoutRedirect: string): string {

@@ -39,6 +39,10 @@ export type SessionRow = Id & {
   /** The start of the window for sensitive actions: the login, or the last sensitive action */
   step_up_at: number;
   id_token: string;
+  /** The offline refresh token (session check), or '' */
+  refresh_token: string;
+  /** The last session check with the provider */
+  checked_at: number;
   created_at: number;
   last_seen: number;
 };
@@ -47,7 +51,7 @@ export type LoginRow = { state: string; nonce: string; verifier: string; rd: str
 
 export type LogRow = { at: number; actor: string; action: string; subject: string };
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const now = () => Math.floor(Date.now() / 1000);
 
 export class Db {
@@ -79,7 +83,7 @@ export class Db {
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY, iss TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL,
         email_verified INTEGER NOT NULL, has_mfa INTEGER NOT NULL, auth_at INTEGER NOT NULL, step_up_at INTEGER NOT NULL, id_token TEXT NOT NULL,
-        created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
+        refresh_token TEXT NOT NULL, checked_at INTEGER NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS sessions_sub ON sessions (iss, sub);
       CREATE TABLE IF NOT EXISTS logins (
         state TEXT PRIMARY KEY, nonce TEXT NOT NULL, verifier TEXT NOT NULL, rd TEXT NOT NULL,
@@ -208,8 +212,8 @@ export class Db {
   // ---- Sessions
   insertSession(s: SessionRow) {
     this.db
-      .prepare(`INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(s.id, s.iss, s.sub, s.email, s.email_verified, s.has_mfa, s.auth_at, s.step_up_at, s.id_token, s.created_at, s.last_seen);
+      .prepare(`INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(s.id, s.iss, s.sub, s.email, s.email_verified, s.has_mfa, s.auth_at, s.step_up_at, s.id_token, s.refresh_token, s.checked_at, s.created_at, s.last_seen);
   }
   getSession(id: string): SessionRow | undefined {
     return this.db.prepare(`SELECT * FROM sessions WHERE id = ?`).get(id) as SessionRow | undefined;
@@ -221,16 +225,26 @@ export class Db {
   touchStepUp(id: string) {
     this.db.prepare(`UPDATE sessions SET step_up_at = ? WHERE id = ?`).run(now(), id);
   }
+  /** After a session check: the provider's new refresh token */
+  checkedSession(id: string, refreshToken: string) {
+    this.db.prepare(`UPDATE sessions SET refresh_token = ?, checked_at = ? WHERE id = ?`).run(refreshToken, now(), id);
+  }
   deleteSession(id: string) {
     this.db.prepare(`DELETE FROM sessions WHERE id = ?`).run(id);
   }
-  deleteSessionsOf(id: Id): number {
-    return Number(this.db.prepare(`DELETE FROM sessions WHERE iss = ? AND sub = ?`).run(id.iss, id.sub).changes);
+  /** Deletes the sessions of a person; returns their refresh tokens (to revoke them at the provider) */
+  deleteSessionsOf(id: Id): string[] {
+    const rows = this.db.prepare(`DELETE FROM sessions WHERE iss = ? AND sub = ? RETURNING refresh_token`).all(id.iss, id.sub) as { refresh_token: string }[];
+    return rows.map((r) => r.refresh_token).filter(Boolean);
   }
-  purgeSessions(idle: number, max: number) {
+  /** Deletes the expired sessions; returns their refresh tokens (to revoke them at the provider) */
+  purgeSessions(idle: number, max: number): string[] {
     const t = now();
-    this.db.prepare(`DELETE FROM sessions WHERE last_seen < ? OR created_at < ?`).run(t - idle, t - max);
+    const rows = this.db
+      .prepare(`DELETE FROM sessions WHERE last_seen < ? OR created_at < ? RETURNING refresh_token`)
+      .all(t - idle, t - max) as { refresh_token: string }[];
     this.db.prepare(`DELETE FROM logins WHERE created_at < ?`).run(t - 900);
+    return rows.map((r) => r.refresh_token).filter(Boolean);
   }
 
   // ---- Logins in progress (state, nonce and PKCE verifier, for 15 minutes)

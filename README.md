@@ -72,19 +72,31 @@ scripts can use the service's own API keys. Only for services that check those k
 ### Sessions
 
 One sign-in for the whole lab zone (a cookie on `lab.<domain>`, holding a random token; the database
-only has its hash). The portal keeps its own sessions, independent of Keycloak's (as the lab's
-Authentication standard prescribes):
+only has its hash). The portal keeps its own sessions, with its own time limits, and checks them with
+Keycloak (as the lab's Authentication standard prescribes):
 
 - **Limits:** 30 minutes without use, 24 hours in total (`AUTH_SESSION_IDLE`, `AUTH_SESSION_MAX`):
   OWASP's idle and absolute timeouts, within NIST SP 800-63B-4's limits for logins with a second factor.
 - **Per app:** an app can have its own limits in `services.yml` (`session_idle`, `session_max`), e.g.
   a notebook server that computes for hours while the user does nothing. The session then counts for
   that app under its limits; the portal and other apps keep the defaults. Any request counts as activity.
-- **Sign-out:** in the portal, which also ends the Keycloak session (so the next sign-in, to any app,
-  asks for the password again). A sign-out in another app, or at Keycloak, doesn't end the portal's
-  session: apps don't depend on each other's sign-out.
-- **Locking someone out:** removing a member ends their portal sessions at once. In an emergency, also
-  disable them in Keycloak, so they can't sign in to any app again.
+- **The session check** (`OIDC_SESSION_CHECK`, on by default): at sign-in the portal also asks for an
+  offline token, which Keycloak lists as a session of the portal (in the user's **Device activity**, and
+  for admins on the user's **Sessions** tab). While the session is used, the portal checks that token
+  with Keycloak at most every 5 minutes (`OIDC_SESSION_CHECK_INTERVAL`). When Keycloak has ended it, the
+  portal session ends too: the user signed out that device (or all devices) in the account console, an
+  admin signed out that session, or the user was disabled. When Keycloak can't be reached, the session
+  stays, and the portal checks again later. The refresh token is only stored in the database (not in
+  the daily copy).
+- **Sign-out:** in the portal, which also ends the Keycloak session and the portal's offline token (so
+  the next sign-in, to any app, asks for the password again). A sign-out in another app doesn't end the
+  portal's session: apps don't depend on each other's sign-out. Expired portal sessions are also ended
+  in Keycloak (within an hour), so the list there matches.
+- **Locking someone out:** removing a member ends their portal sessions at once (and their offline
+  tokens). To lock someone out of every app, **disable them in Keycloak**: apps with the session check
+  (like the portal) sign them out within 5 minutes. Note: an admin's **Sign out** on the user's page in
+  Keycloak, or a new password set by an admin, doesn't end offline sessions: delete the sessions on the
+  user's **Sessions** tab, or disable the user.
 
 ## Setup
 
@@ -95,9 +107,15 @@ On the lab server, in `/opt/lab-portal`, as the account that owns the apps (`sal
    - Valid redirect URI: `https://<LAB_DOMAIN>/callback`
    - Valid post logout redirect URI: `https://<LAB_DOMAIN>/signed-out`
    - Front channel logout **off**
+   - Advanced → Advanced settings: **Client Offline Session Idle** and **Client Offline Session Max**
+     at least the portal's longest session (by default 30 minutes and 24 hours; longer if an app in
+     `services.yml` has longer `session_idle` or `session_max`). The portal warns in its log when
+     Keycloak's limit is shorter.
    - Copy the client secret (Credentials tab).
 
-   The portal needs the claims `email`, `email_verified` and `amr` (with `mfa` after a second factor).
+   The portal needs the claims `email`, `email_verified` and `amr` (with `mfa` after a second factor),
+   and the scope `offline_access` (optional for the client, which is Keycloak's default), for the
+   session check.
 2. **Download and fill in the settings** (the version: see the repository's tags):
    ```bash
    mkdir -p /opt/lab-portal/config /opt/lab-portal/caddy && cd /opt/lab-portal
@@ -161,7 +179,8 @@ npm test            # unit tests: access rules, settings, Caddyfile, users and m
 **End-to-end test** (`test/e2e`): Keycloak with a minimal realm (`realm.json`: only what the
 Authentication standard asks of a provider, not our production realm), a mail catcher, the portal's
 Docker image and Caddy, and a browser that goes through login, requests, invitations, access per
-service, 2FA, sign-out, independence from the Keycloak session, the API bypass and settings reloads. Takes about 3 minutes;
+service, 2FA, sign-out, the session check (sessions ended in Keycloak end in the portal), the API
+bypass and settings reloads. Takes about 3 minutes;
 Linux only (it uses Docker's host network), and ports 80, 443, 1025, 3000, 8025 and 8080 on this machine (not on the server).
 
 ```bash
@@ -177,7 +196,7 @@ Files in `portal/src`:
 | `server.ts`   | start: settings, Caddyfile, database, OIDC (none in development mode), timers |
 | `app.tsx`     | the routes: login, callback, forward auth, sign-out, membership, admin   |
 | `authz.ts`    | the access decision per service, and safe return addresses               |
-| `oidc.ts`     | OIDC login (PKCE, state, nonce), sign-out                                |
+| `oidc.ts`     | OIDC login (PKCE, state, nonce), the session check, sign-out             |
 | `settings.ts` | reads and validates services.yml and admins.yml, reloads on change       |
 | `caddy.ts`    | the Caddyfile from services.yml                                          |
 | `db.ts`       | the SQLite database and its daily copy                                   |
