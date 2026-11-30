@@ -110,14 +110,25 @@ export class Db {
   }
 
   // ---- Users: everyone who signed in (just in time, at every login)
-  upsertUser(id: Id, email: string, emailVerified: boolean) {
+  /** At a login: the user with the provider's email address, verification and name (an empty name keeps the known one) */
+  upsertUser(id: Id, email: string, emailVerified: boolean, name = '') {
     const t = now();
     this.db
       .prepare(
-        `INSERT INTO users (iss, sub, email, email_verified, first_login, last_login) VALUES (?,?,?,?,?,?)
-         ON CONFLICT (iss, sub) DO UPDATE SET email = excluded.email, email_verified = excluded.email_verified, last_login = excluded.last_login`,
+        `INSERT INTO users (iss, sub, email, email_verified, name, first_login, last_login) VALUES (?,?,?,?,?,?,?)
+         ON CONFLICT (iss, sub) DO UPDATE SET email = excluded.email, email_verified = excluded.email_verified,
+           name = COALESCE(excluded.name, users.name), last_login = excluded.last_login`,
       )
-      .run(id.iss, id.sub, email, emailVerified ? 1 : 0, t, t);
+      .run(id.iss, id.sub, email, emailVerified ? 1 : 0, name || null, t, t);
+  }
+  /** At a session check: the provider's current email address, verification and name, also in the user's sessions */
+  updateUser(id: Id, email: string, emailVerified: boolean, name = '') {
+    this.transaction(() => {
+      this.db
+        .prepare(`UPDATE users SET email = ?, email_verified = ?, name = COALESCE(?, name) WHERE iss = ? AND sub = ?`)
+        .run(email, emailVerified ? 1 : 0, name || null, id.iss, id.sub);
+      this.db.prepare(`UPDATE sessions SET email = ?, email_verified = ? WHERE iss = ? AND sub = ?`).run(email, emailVerified ? 1 : 0, id.iss, id.sub);
+    });
   }
   getUser(id: Id): UserRow | undefined {
     return this.db.prepare(`SELECT * FROM users WHERE iss = ? AND sub = ?`).get(id.iss, id.sub) as UserRow | undefined;

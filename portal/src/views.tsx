@@ -106,7 +106,8 @@ export function Home(props: { ctx: Ctx; services: Service[]; hasMfa: boolean }) 
   );
 }
 
-export function NotMember(props: { ctx: Ctx; verified: boolean; pending?: RequestRow; rejected?: RequestRow; serviceName?: string }) {
+/** name: from the provider (or earlier), to fill in the request form */
+export function NotMember(props: { ctx: Ctx; verified: boolean; pending?: RequestRow; rejected?: RequestRow; serviceName?: string; name: string }) {
   return (
     <Layout ctx={props.ctx} title="Lab membership">
       <section class="card">
@@ -131,7 +132,7 @@ export function NotMember(props: { ctx: Ctx; verified: boolean; pending?: Reques
             <form method="post" action="/request" class="stack">
               <label>
                 Your name
-                <input name="name" required maxlength={200} />
+                <input name="name" required maxlength={200} value={props.name} />
               </label>
               <label>
                 Who are you, and what do you need? (e.g. your project or supervisor)

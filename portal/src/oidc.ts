@@ -3,11 +3,26 @@
 import * as client from 'openid-client';
 import type { Config, MfaClaim } from './config.js';
 
+/** Who the user is, from an ID token: the account, email address and name (for display only; '' when the provider has none) */
+export type Identity = { sub: string; email: string; emailVerified: boolean; name: string };
+
+export function identityOf(claims: Record<string, unknown>): Identity {
+  const text = (v: unknown) => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ').slice(0, 200) : '');
+  const name = text(claims.name) || [text(claims.given_name), text(claims.family_name)].filter(Boolean).join(' ');
+  return {
+    sub: String(claims.sub ?? ''),
+    email: text(claims.email).toLowerCase(),
+    emailVerified: claims.email_verified === true,
+    name,
+  };
+}
+
 export type LoginResult = {
   iss: string;
   sub: string;
   email: string;
   emailVerified: boolean;
+  name: string;
   hasMfa: boolean;
   authAt: number;
   idToken: string;
@@ -18,7 +33,10 @@ export type LoginResult = {
 };
 
 /** The provider's answer to a session check: still valid (with the new refresh token), ended, or no answer */
-export type CheckResult = { status: 'valid'; refreshToken: string } | { status: 'ended' } | { status: 'unreachable'; reason: string };
+export type CheckResult =
+  | { status: 'valid'; refreshToken: string; identity?: Identity }
+  | { status: 'ended' }
+  | { status: 'unreachable'; reason: string };
 
 export function hasMfa(claims: Record<string, unknown>, mfa: MfaClaim): boolean {
   const value = claims[mfa.claim];
@@ -55,7 +73,7 @@ export class Oidc {
     const nonce = client.randomNonce();
     const params: Record<string, string> = {
       redirect_uri: this.redirectUri,
-      scope: this.cfg.sessionCheck ? 'openid email offline_access' : 'openid email',
+      scope: this.cfg.sessionCheck ? 'openid email profile offline_access' : 'openid email profile',
       code_challenge: await client.calculatePKCECodeChallenge(verifier),
       code_challenge_method: 'S256',
       state,
@@ -76,7 +94,7 @@ export class Oidc {
     });
     const claims = tokens.claims();
     if (!claims) throw new Error('No ID token');
-    const email = typeof claims.email === 'string' ? claims.email.toLowerCase() : '';
+    const { email, emailVerified, name } = identityOf(claims);
     if (!email) throw new Error('The ID token has no email address (scope email)');
     if (this.cfg.sessionCheck && !tokens.refresh_token)
       throw new Error('The provider gave no refresh token: allow the scope offline_access for this client, or set OIDC_SESSION_CHECK=false');
@@ -84,7 +102,8 @@ export class Oidc {
       iss: claims.iss,
       sub: claims.sub,
       email,
-      emailVerified: claims.email_verified === true,
+      emailVerified,
+      name,
       hasMfa: hasMfa(claims, this.cfg.mfaClaim),
       authAt: typeof claims.auth_time === 'number' ? claims.auth_time : Math.floor(Date.now() / 1000),
       idToken: tokens.id_token!,
@@ -94,11 +113,13 @@ export class Oidc {
   }
 
   /** The session check: does the provider still accept the refresh token? Only an explicit refusal
-   *  (invalid_grant) ends the session; when the provider can't be reached, the session stays. */
+   *  (invalid_grant) ends the session; when the provider can't be reached, the session stays. The new ID token
+   *  (if the provider sends one) has the current email address and name. */
   async check(refreshToken: string): Promise<CheckResult> {
     try {
       const tokens = await client.refreshTokenGrant(this.config, refreshToken);
-      return { status: 'valid', refreshToken: tokens.refresh_token ?? refreshToken };
+      const claims = tokens.claims();
+      return { status: 'valid', refreshToken: tokens.refresh_token ?? refreshToken, identity: claims ? identityOf(claims) : undefined };
     } catch (error) {
       if (error instanceof client.ResponseBodyError && error.error === 'invalid_grant') return { status: 'ended' };
       return { status: 'unreachable', reason: (error as Error).message };

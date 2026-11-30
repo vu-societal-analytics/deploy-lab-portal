@@ -107,3 +107,24 @@ test('session check off: no check, no offline token', async () => {
   assert.ok(await signedInAs(signedIn('a', 4000, '')));
   assert.equal(calls.check.length, 0);
 });
+
+test('session check: the current email address and name from the provider, and invitations to the new address', async () => {
+  const { app, provider, signedIn, signedInAs, db } = setup();
+  const id = { iss: ISS, sub: 'u1' };
+  db.addInvitation('new@x.org', 'Invited Name', 'admin@x.org');
+  provider.answer = { status: 'valid', refreshToken: 'rt-2', identity: { sub: 'u1', email: 'new@x.org', emailVerified: true, name: 'Anne de Vries' } };
+  const h = signedIn('a', 400);
+  assert.ok(await signedInAs(h));
+  const user = db.getUser(id)!;
+  assert.equal(user.email, 'new@x.org', 'the new address');
+  assert.equal(user.name, 'Anne de Vries', 'the name from the provider');
+  assert.equal(db.getSession(createHash('sha256').update('a').digest('hex'))!.email, 'new@x.org', 'also in the session');
+  const viaCaddy = await app.request('/auth', { headers: { ...signedIn('c', 400), 'X-Forwarded-Host': 'notes.lab.example.org', 'X-Forwarded-Uri': '/' } });
+  assert.equal(viaCaddy.headers.get('X-Auth-Request-Email'), 'new@x.org', 'the services get the new address in the same request');
+  assert.ok(db.isMember(id), 'an invitation to the new, verified address: a member');
+
+  provider.answer = { status: 'valid', refreshToken: 'rt-3', identity: { sub: 'someone-else', email: 'other@x.org', emailVerified: true, name: 'X' } };
+  const other = signedIn('b', 400); // (signs in again as u1@x.org)
+  assert.ok(await signedInAs(other));
+  assert.equal(db.getUser(id)!.email, 'u1@x.org', 'an ID token of another account changes nothing');
+});

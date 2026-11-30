@@ -299,6 +299,15 @@ setTimeout(() => {
     await batchUser.goto('https://notes.lab.test/');
     check('a disabled user: signed out here too', batchUser.url().startsWith(KC));
     await kcAdmin('PUT', `/users/${batch.id}`, { ...batch, enabled: true });
+    // A new email address and name in Keycloak reach the portal at the next session check
+    const otto = (await kcAdmin('GET', '/users?email=other@x.org&exact=true'))[0];
+    await kcAdmin('PUT', `/users/${otto.id}`, { ...otto, email: 'otto@x.org', emailVerified: true, firstName: 'Otto', lastName: 'Renamed' });
+    await sleep(3000);
+    await other.goto('https://notes.lab.test/');
+    const seenOtto = await json(other);
+    check('a new email address in Keycloak reaches the services at the next session check', seenOtto.email === 'otto@x.org', JSON.stringify(seenOtto));
+    await admin.goto(`${PORTAL}/admin`);
+    check('... and admins see the name from the provider', (await admin.locator('main').innerText()).includes('Otto Renamed'));
 
     // ---- Signing out, here and at the provider
     await invitee.click('button:has-text("Sign out")');
@@ -307,11 +316,20 @@ setTimeout(() => {
     await invitee.goto('https://notes.lab.test/');
     check('signed out: the next visit asks for the password again', invitee.url().startsWith(KC) && (await invitee.locator('#password').count()) === 1);
     await keycloakLogin(invitee, 'invitee@x.org');
+    // Another app signs out: Keycloak's end-session endpoint (with its confirmation) ends the sign-in session there
+    await invitee.goto(`${KC}/realms/test/protocol/openid-connect/logout?client_id=lab-portal`);
+    await invitee.locator('#kc-logout').click();
+    await sleep(3000);
+    await invitee.goto('https://notes.lab.test/');
+    check("signed out at the provider by another app's sign-out: the portal session stays", (await json(invitee)).service === 'notes');
+    // An admin's "Sign out" on the user's page in Keycloak: ends every token issued before it, offline ones too
+    // (Keycloak counts in whole seconds: wait a moment on either side)
+    await sleep(1500);
     const user = (await kcAdmin('GET', '/users?email=invitee@x.org'))[0];
     await kcAdmin('POST', `/users/${user.id}/logout`);
-    await sleep(1000);
+    await sleep(3000);
     await invitee.goto('https://notes.lab.test/');
-    check("signed out at the provider (e.g. by another app's sign-out): the portal session stays", (await json(invitee)).service === 'notes');
+    check('an admin signs the user out in Keycloak: signed out here too', invitee.url().startsWith(KC));
 
     // ---- The portal's session outlives the provider's sign-in session (60 seconds idle in this realm): the
     //      offline session (the session check) has its own limits

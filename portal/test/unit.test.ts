@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { decide, safeReturnUrl, sessionValid, stepUpValid } from '../src/authz.ts';
 import { parseServices, parseAdmins, parseRedirects, parseSpan, Settings, type Service } from '../src/settings.ts';
 import { renderCaddyfile } from '../src/caddy.ts';
-import { hasMfa } from '../src/oidc.ts';
+import { hasMfa, identityOf } from '../src/oidc.ts';
 
 const D = 'lab.example.org';
 const svc = (over: Partial<Service> = {}): Service => ({
@@ -206,4 +206,18 @@ test('a pasted list of people to invite', async () => {
     { email: 'bob@example.org', name: 'Bob' },
   ]);
   assert.deepEqual(invalid, ['not an address']);
+});
+
+test('who the user is, from the ID token: email in lower case, the name for display (or none)', async () => {
+  assert.deepEqual(identityOf({ sub: 's', email: 'Anne@X.org', email_verified: true, name: ' Anne  de Vries ' }), { sub: 's', email: 'anne@x.org', emailVerified: true, name: 'Anne de Vries' });
+  assert.equal(identityOf({ sub: 's', email: 'a@x.org', given_name: 'Anne', family_name: 'de Vries' }).name, 'Anne de Vries');
+  assert.equal(identityOf({ sub: 's', email: 'a@x.org' }).name, '', 'no name: none');
+  assert.equal(identityOf({ sub: 's', email: 'a@x.org', email_verified: 'true' }).emailVerified, false, 'only a real true counts');
+
+  const { Db } = await import('../src/db.ts');
+  const db = new Db(':memory:');
+  const id = { iss: 'i', sub: 's' };
+  db.upsertUser(id, 'a@x.org', true, 'Anne');
+  db.upsertUser(id, 'a@x.org', true, '');
+  assert.equal(db.getUser(id)!.name, 'Anne', 'a login without a name keeps the known one');
 });

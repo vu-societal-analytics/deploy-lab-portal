@@ -86,7 +86,8 @@ Keycloak (as the lab's Authentication standard prescribes):
   for admins on the user's **Sessions** tab). While the session is used, the portal checks that token
   with Keycloak at most every 5 minutes (`OIDC_SESSION_CHECK_INTERVAL`). When Keycloak has ended it, the
   portal session ends too: the user signed out that device (or all devices) in the account console, an
-  admin signed out that session, or the user was disabled. When Keycloak can't be reached, the session
+  admin signed out the user or that session, or the user was disabled. The portal also takes over the
+  current email address and name (e.g. after a change in the account settings). When Keycloak can't be reached, the session
   stays, and the portal checks again later. The refresh token is only stored in the database (not in
   the daily copy).
 - **Sign-out:** in the portal, which also ends the Keycloak session and the portal's offline token (so
@@ -95,9 +96,9 @@ Keycloak (as the lab's Authentication standard prescribes):
   in Keycloak (within an hour), so the list there matches.
 - **Locking someone out:** removing a member ends their portal sessions at once (and their offline
   tokens). To lock someone out of every app, **disable them in Keycloak**: apps with the session check
-  (like the portal) sign them out within 5 minutes. Note: an admin's **Sign out** on the user's page in
-  Keycloak, or a new password set by an admin, doesn't end offline sessions: delete the sessions on the
-  user's **Sessions** tab, or disable the user.
+  (like the portal) sign them out within 5 minutes. An admin's **Sign out** on the user's page in
+  Keycloak does the same, without disabling them. A new password set by an admin doesn't end any
+  session: sign the user out as well.
 
 ## Setup
 
@@ -115,8 +116,9 @@ On the lab server, in `/opt/lab-portal`, as the account that owns the apps (`sal
    - Copy the client secret (Credentials tab).
 
    The portal needs the claims `email`, `email_verified` and `amr` (with `mfa` after a second factor),
-   and the scope `offline_access` (optional for the client, which is Keycloak's default), for the
-   session check.
+   the scope `offline_access` (optional for the client, which is Keycloak's default) for the session
+   check, and the scope `profile` for the name (optional: without one, the portal shows the email
+   address).
 2. **Download and fill in the settings** (the version: see the repository's tags):
    ```bash
    mkdir -p /opt/lab-portal/config /opt/lab-portal/caddy && cd /opt/lab-portal

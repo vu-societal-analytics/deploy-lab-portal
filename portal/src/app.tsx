@@ -61,6 +61,13 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
           if (result.status === 'ended') return false;
           if (result.status === 'unreachable') console.warn(`Session check: the provider can't be reached, the session stays (${result.reason})`);
           db.checkedSession(row.id, result.status === 'valid' ? result.refreshToken : row.refresh_token);
+          // The current email address, verification and name (e.g. after a change in the account settings)
+          const who = result.status === 'valid' ? result.identity : undefined;
+          if (who && who.sub === row.sub && who.email) {
+            const id = { iss: row.iss, sub: row.sub };
+            db.updateUser(id, who.email, who.emailVerified, who.name);
+            joinByInvitation(id, who.email, who.emailVerified);
+          }
           return true;
         })
         .finally(() => checks.delete(row.id));
@@ -96,7 +103,8 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
       return null;
     }
     if (t - row.last_seen > 60) db.touchSession(id);
-    return row;
+    // As it is now: a session check may have updated the email address
+    return db.getSession(id) ?? null;
   }
 
   const person = (s: SessionRow): Person => ({ iss: s.iss, sub: s.sub, hasMfa: !!s.has_mfa });
@@ -219,7 +227,7 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
     const mfa = body.mfa === 'on';
     return signIn(
       c,
-      { iss: DEV_ISSUER, sub: email, email, emailVerified: true, hasMfa: mfa, authAt: t, idToken: '', refreshToken: '' },
+      { iss: DEV_ISSUER, sub: email, email, emailVerified: true, name: '', hasMfa: mfa, authAt: t, idToken: '', refreshToken: '' },
       returnUrl(String(body.rd ?? '')),
       body.step_up === '1',
     );
@@ -246,7 +254,7 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
     stepUp: boolean,
   ) {
     const id = { iss: result.iss, sub: result.sub };
-    db.upsertUser(id, result.email, result.emailVerified);
+    db.upsertUser(id, result.email, result.emailVerified, result.name);
     joinByInvitation(id, result.email, result.emailVerified);
     // A new session (a new cookie value) at every login
     const old = getCookie(c, SESSION_COOKIE);
@@ -292,6 +300,7 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
         pending={last?.status === 'pending' ? last : undefined}
         rejected={last?.status === 'rejected' && now() - (last.decided_at ?? 0) < REQUEST_AGAIN_AFTER ? last : undefined}
         serviceName={serviceName}
+        name={db.getUser(idOf(s))?.name ?? ''}
       />
     );
   };
