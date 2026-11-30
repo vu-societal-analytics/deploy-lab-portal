@@ -47,6 +47,11 @@ export function loadConfig() {
   if (devMode && !LOCAL.includes(listenHost))
     throw new Error(`AUTH_DEV_MODE is only allowed when the portal listens on localhost (PORTAL_LISTEN_HOST=127.0.0.1), not on ${listenHost}`);
   const labDomain = env('LAB_DOMAIN', devMode ? 'localhost' : undefined).toLowerCase().replace(/^\.+|\.+$/g, '');
+  if (!devMode && !flag('AUTH_INSECURE_DISABLE_2FA') && !env('OIDC_ACCOUNT_URL', ''))
+    throw new Error(
+      'Missing setting: OIDC_ACCOUNT_URL, the account page where users set up their second factor ' +
+        '(for Keycloak: https://<host>/realms/<realm>/account). A provider without one: AUTH_INSECURE_DISABLE_2FA=true.',
+    );
   const config = {
     devMode,
     /** The lab zone: the portal at https://<labDomain>, the services at https://<name>.<labDomain> */
@@ -77,8 +82,9 @@ export function loadConfig() {
      *  Apps can have their own limits in services.yml. With the session check, the provider can end them earlier. */
     sessionIdle: seconds('AUTH_SESSION_IDLE', 30 * 60),
     sessionMax: seconds('AUTH_SESSION_MAX', 24 * 3600),
-    /** Where users manage their account and 2FA (the account console of the realm) */
-    accountUrl: env('ACCOUNT_URL', devMode ? `http://localhost:${listenPort}/` : `${env('OIDC_HOST').replace(/\/+$/, '')}/account`),
+    /** The provider's account page, where users change their password and set up their second factor (in Keycloak:
+     *  the realm's account console). Required unless AUTH_INSECURE_DISABLE_2FA (the lab's Authentication standard). */
+    accountUrl: env('OIDC_ACCOUNT_URL', devMode ? `http://localhost:${listenPort}/` : ''),
     /** Files */
     servicesFile: env('SERVICES_FILE', '/config/services.yml'),
     adminsFile: env('ADMINS_FILE', '/config/admins.yml'),

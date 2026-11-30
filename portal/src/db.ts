@@ -51,7 +51,7 @@ export type LoginRow = { state: string; nonce: string; verifier: string; rd: str
 
 export type LogRow = { at: number; actor: string; action: string; subject: string };
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 1;
 const now = () => Math.floor(Date.now() / 1000);
 
 export class Db {

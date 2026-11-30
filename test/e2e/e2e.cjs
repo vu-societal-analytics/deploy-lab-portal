@@ -136,6 +136,7 @@ setTimeout(() => {
     await keycloakLogin(admin, 'admin@x.org', { otp: true });
     check('the admin (in admins.yml by account ID) sees the services', (await admin.locator('.services').innerText()).includes('Admin tool'));
     check('the account ID is shown', (await admin.locator('footer').innerText()).includes(ADMIN_ID));
+    check('"Account settings" links to the provider\'s account page', (await admin.getByRole('link', { name: 'Account settings' }).getAttribute('href')) === `${KC}/realms/test/account`);
     await admin.goto(`${PORTAL}/admin`);
     check('the admin page lists the admin, with the address from the login', (await admin.locator('main').innerText()).includes('Admin Test (admin@x.org)'));
 

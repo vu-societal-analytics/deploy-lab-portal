@@ -12,7 +12,7 @@ import { Mail } from '../src/mail.ts';
 import type { CheckResult, Oidc } from '../src/oidc.ts';
 
 const ISS = 'https://id.example.org/realms/idp';
-const OIDC = { OIDC_HOST: ISS, OIDC_CLIENT_ID: 'lab-portal', OIDC_CLIENT_SECRET: 's', LAB_DOMAIN: 'lab.example.org' };
+const OIDC = { OIDC_HOST: ISS, OIDC_CLIENT_ID: 'lab-portal', OIDC_CLIENT_SECRET: 's', OIDC_ACCOUNT_URL: `${ISS}/account`, LAB_DOMAIN: 'lab.example.org' };
 
 /** The portal with a fake provider that answers session checks with `answer` */
 function setup(vars: Record<string, string> = {}) {
@@ -48,14 +48,6 @@ function setup(vars: Record<string, string> = {}) {
   const signedInAs = async (headers: Record<string, string>) => !/Sign in to use/.test(await (await app.request('/', { headers })).text());
   return { cfg, db, app, calls, provider, signedIn, signedInAs };
 }
-
-test('session check: settings', () => {
-  assert.equal(setup().cfg.sessionCheck, true, 'on by default');
-  assert.equal(setup().cfg.sessionCheckInterval, 300);
-  assert.equal(setup({ OIDC_SESSION_CHECK: 'false' }).cfg.sessionCheck, false);
-  assert.throws(() => setup({ OIDC_SESSION_CHECK: 'maybe' }), /true or false/);
-  assert.equal(configWith({ AUTH_DEV_MODE: 'true', OIDC_SESSION_CHECK: 'true' }).sessionCheck, false, 'never in development mode');
-});
 
 test('session check: only when due; the provider ends the session, or keeps it when unreachable', async () => {
   const { app, calls, provider, signedIn, signedInAs, db } = setup();

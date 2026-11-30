@@ -61,7 +61,8 @@ AnnoTinder. The email address is stored too (updated at every sign-in), for emai
 | `public`  | anyone (no lab login: the service has its own, or is public) |
 
 Every `members` or `admins` service sets `mfa`: `required` (only with a login with a second factor: the
-`amr` claim contains `mfa`) or `optional`. The portal asks everyone without a second factor to add one.
+`amr` claim contains `mfa`) or `optional`. The portal asks everyone without a second factor to add one, with a link to the provider's account
+page (`OIDC_ACCOUNT_URL`, shown as "Account settings" while signed in): users set it up themselves.
 Admin changes always need a login with a second factor: at most an hour ago (`AUTH_STEP_UP_MAX_AGE`),
 and at most 15 minutes since that login or the last admin change (`AUTH_STEP_UP_IDLE`; each change
 renews it, like GitHub's "sudo mode"). Otherwise the admin page asks to sign in again.

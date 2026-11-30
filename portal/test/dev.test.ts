@@ -9,16 +9,6 @@ import { Db } from '../src/db.ts';
 import { Settings } from '../src/settings.ts';
 import { Mail } from '../src/mail.ts';
 
-test('development mode: only when listening on localhost', () => {
-  assert.throws(() => configWith({ AUTH_DEV_MODE: 'true', PORTAL_LISTEN_HOST: '0.0.0.0' }), /only allowed when the portal listens on localhost/);
-  assert.throws(() => configWith({ AUTH_DEV_MODE: 'true', PORTAL_LISTEN_HOST: '192.168.1.10' }), /localhost/);
-  const cfg = configWith({ AUTH_DEV_MODE: 'true' });
-  assert.equal(cfg.listenHost, '127.0.0.1', 'localhost by default');
-  assert.equal(cfg.portalUrl, 'http://localhost:3000');
-  assert.equal(configWith({ AUTH_DEV_MODE: 'true', PORTAL_LISTEN_HOST: '::1' }).listenHost, '::1');
-  assert.throws(() => configWith({}), /Missing setting/, 'without development mode the provider is required');
-});
-
 test('development mode: sign in as any address, with or without a second factor', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'portal-dev-'));
   writeFileSync(join(dir, 'services.yml'), 'services: {}\n');

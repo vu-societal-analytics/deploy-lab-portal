@@ -41,7 +41,7 @@ export function Layout(props: { ctx: Ctx; title: string; children: Child }) {
             <nav>
               <span class="who">{ctx.email}</span>
               {ctx.isAdmin && <a href="/admin">Admin</a>}
-              <a href={ctx.accountUrl}>Account</a>
+              {ctx.accountUrl && <a href={ctx.accountUrl}>Account settings</a>}
               <form method="post" action="/logout">
                 <button class="link">Sign out</button>
               </form>
@@ -83,10 +83,10 @@ export function Welcome(props: { ctx: Ctx }) {
 export function Home(props: { ctx: Ctx; services: Service[]; hasMfa: boolean }) {
   return (
     <Layout ctx={props.ctx} title="Lab services">
-      {!props.hasMfa && (
+      {!props.hasMfa && props.ctx.accountUrl && (
         <div class="banner">
           <strong>Protect your account with a second factor.</strong> Add an authenticator app or a passkey in your{' '}
-          <a href={props.ctx.accountUrl}>account</a> (Account security, Signing in). Some services require it.
+          <a href={props.ctx.accountUrl}>account settings</a>. Some services require it.
         </div>
       )}
       <h1>Lab services</h1>
@@ -121,8 +121,9 @@ export function NotMember(props: { ctx: Ctx; verified: boolean; pending?: Reques
           <p>Your request of {date(props.rejected.created_at)} was not approved. Questions? Contact a lab admin.</p>
         ) : !props.verified ? (
           <p>
-            You're signed in, but not a lab member. To request membership, first verify your email address in your{' '}
-            <a href={props.ctx.accountUrl}>account</a>, then sign out and in again.
+            You're signed in, but not a lab member. To request membership, first verify your email address
+            {props.ctx.accountUrl ? <> in your <a href={props.ctx.accountUrl}>account settings</a></> : ' with your login provider'}, then sign
+            out and in again.
           </p>
         ) : (
           <>
@@ -185,8 +186,8 @@ export function NeedsMfa(props: { ctx: Ctx; serviceName: string; retryUrl: strin
       <p>{props.serviceName} requires a login with a second factor (an authenticator app or a passkey).</p>
       {props.afterRetry ? (
         <p>
-          Your account has no second factor yet. Add one in your <a href={props.ctx.accountUrl}>account</a> (Account
-          security, Signing in), then <a href={props.retryUrl}>sign in again</a>.
+          Your account has no second factor yet. Add one in your <a href={props.ctx.accountUrl}>account settings</a>,
+          then <a href={props.retryUrl}>sign in again</a>.
         </p>
       ) : (
         <p>

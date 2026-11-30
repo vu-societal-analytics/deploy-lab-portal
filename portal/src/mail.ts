@@ -91,8 +91,10 @@ export class Mail {
     await this.send(
       [email],
       `Welcome to the ${this.cfg.labName}`,
-      `Hello ${name},\n\nYou're now a member of the ${this.cfg.labName}. The lab's services are listed on ${this.cfg.portalUrl}\n\n` +
-        `Please protect your account with a second factor (an authenticator app or a passkey): ${this.cfg.accountUrl} (Account security, Signing in).\n`,
+      `Hello ${name},\n\nYou're now a member of the ${this.cfg.labName}. The lab's services are listed on ${this.cfg.portalUrl}\n` +
+        (this.cfg.accountUrl
+          ? `\nPlease protect your account with a second factor (an authenticator app or a passkey), in your account settings: ${this.cfg.accountUrl}\n`
+          : ''),
     );
   }
 }
