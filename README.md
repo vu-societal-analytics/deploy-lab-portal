@@ -69,8 +69,16 @@ Admin changes always need a login with a second factor: at most an hour ago (`AU
 and at most 15 minutes since that login or the last admin change (`AUTH_STEP_UP_IDLE`; each change
 renews it, like GitHub's "sudo mode"). Otherwise the admin page asks to sign in again.
 
-`api_bypass` lists paths where requests **with an `Authorization` header** skip the lab login, so
-scripts can use the service's own API keys. Only for services that check those keys themselves.
+**An app with its own login** (and API keys for scripts): prefer `access: public`. The app then
+handles all of its access itself, which is easy to reason about.
+
+`api_bypass` is a risky exception: it lists paths where requests **with any `Authorization` header**
+skip the lab login and go straight to the app. Caddy doesn't check the key; the app has to. So:
+
+- only for apps that check **every** request under those paths themselves: anything the app leaves
+  open there (e.g. its own sign-up, or a status page) becomes public;
+- keep the paths as narrow as possible (e.g. `/api/v1/chat/*`, not `/api/*`);
+- removing a lab member doesn't revoke their keys in the app: revoke them there too.
 
 ### Sessions
 
