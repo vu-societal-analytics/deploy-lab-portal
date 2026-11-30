@@ -18,10 +18,10 @@ services:
       # Local time, for REMINDER_TIME
       TZ: Europe/Amsterdam
       # Caddy (on the server's network) reaches the portal here
-      PORTAL_UPSTREAM: 127.0.0.1:3000
-    # Only for Caddy on this server
+      PORTAL_UPSTREAM: 127.0.0.1:3080
+    # Only for Caddy on this server; 3080, as apps often use 3000 themselves (the portal listens on 3000 inside)
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:3080:3000"
     volumes:
       # services.yml and admins.yml: edited on the server, only read by the portal
       - ./config:/config:ro

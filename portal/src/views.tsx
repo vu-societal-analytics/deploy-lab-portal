@@ -147,6 +147,19 @@ export function NotMember(props: { ctx: Ctx; verified: boolean; pending?: Reques
   );
 }
 
+/** A service that isn't running: Caddy couldn't connect to it */
+export function Unavailable(props: { ctx: Ctx; serviceName: string; url?: string }) {
+  return (
+    <Message ctx={props.ctx} title="Not running">
+      <p>{props.serviceName} is not running at the moment. Try again later; if it stays this way, contact a lab admin.</p>
+      <p>
+        {props.url && <><a href={props.url}>Try again</a> · </>}
+        <a href="/">To the lab services</a>
+      </p>
+    </Message>
+  );
+}
+
 /** Development mode (AUTH_DEV_MODE): sign in as anyone, without a password */
 export function DevLogin(props: { ctx: Ctx; rd: string; stepUp: boolean }) {
   return (

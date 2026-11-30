@@ -54,6 +54,13 @@ export function renderCaddyfile(services: Service[], o: CaddyOptions, redirects:
       out.push(proxy(s, '\t\t'));
       out.push(`\t}`);
     }
+    // The service isn't running (Caddy can't connect): browsers get the portal's explanation, other clients a short error
+    out.push(`\t# Not running: the portal explains, instead of Caddy's bare error`);
+    out.push(`\thandle_errors 502 503 504 {`);
+    out.push(`\t\t@page method GET`);
+    out.push(`\t\tredir @page https://${o.labDomain}/unavailable?service=${s.id} 302`);
+    out.push(`\t\trespond "This service is not running at the moment" 503`);
+    out.push(`\t}`);
     out.push(`}`);
   }
   for (const r of redirects) {

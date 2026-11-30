@@ -23,6 +23,8 @@ browser ──► Caddy :443 ──► lab.<domain>            ──► portal 
 For every request to a service, Caddy asks the portal. The portal answers: allowed (and Caddy passes
 the person's account ID and email address to the service), sign in first, or a page that explains why
 not (not a member yet: request membership; a second factor needed: how to add one; admins only).
+When a service isn't running (Caddy can't connect to it), Caddy sends browsers to the portal's page
+that says so, instead of a bare error; other clients get a short `503`.
 
 **Settings are files on the server; everything the app changes is in its database.**
 

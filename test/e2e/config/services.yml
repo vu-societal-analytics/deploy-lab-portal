@@ -25,3 +25,12 @@ services:
     upstream: 127.0.0.1:9003
     mfa: optional
     session_idle: 30s
+  down:
+    name: Down
+    description: Not running (nothing listens on its port)
+    upstream: 127.0.0.1:9009
+    mfa: optional
+  gone:
+    name: Gone
+    upstream: 127.0.0.1:9009
+    access: public

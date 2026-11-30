@@ -76,6 +76,8 @@ test('Caddyfile', () => {
   assert.match(f, /forward_auth 127\.0\.0\.1:3000 \{\n\t\t\turi \/auth/);
   const open = f.slice(f.indexOf('open.lab'));
   assert.doesNotMatch(open, /forward_auth/, 'public: no lab login');
+  assert.match(f, /handle_errors 502 503 504 \{\n\t\t@page method GET\n\t\tredir @page https:\/\/lab\.example\.org\/unavailable\?service=whisper 302/, 'not running: the portal explains');
+  assert.match(open, /handle_errors 502 503 504/, 'also for public services');
 });
 
 test('2FA claim', () => {

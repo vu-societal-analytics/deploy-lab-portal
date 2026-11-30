@@ -286,6 +286,16 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
     return c.redirect(oidc.endSessionUrl(row.id_token, portal('/signed-out')), 302);
   });
 
+  // A service that isn't running (Caddy sends browsers here when it can't connect to it)
+  app.get('/unavailable', async (c) => {
+    const service = settings.services.find((sv) => sv.id === c.req.query('service'));
+    const s = await session(c);
+    return c.html(
+      <V.Unavailable ctx={ctx(s)} serviceName={service?.name ?? 'This service'} url={service ? `https://${service.host}/` : undefined} />,
+      503,
+    );
+  });
+
   app.get('/signed-out', (c) =>
     c.html(<V.Message ctx={ctx()} title="Signed out"><p>You're signed out of all lab services. <a href="/login">Sign in again</a>.</p></V.Message>),
   );

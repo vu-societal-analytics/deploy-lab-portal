@@ -128,3 +128,13 @@ test('session check: the current email address and name from the provider, and i
   assert.ok(await signedInAs(other));
   assert.equal(db.getUser(id)!.email, 'u1@x.org', 'an ID token of another account changes nothing');
 });
+
+test('a service that is not running: the portal explains', async () => {
+  const { app } = setup();
+  const res = await app.request('/unavailable?service=notes');
+  assert.equal(res.status, 503);
+  const html = await res.text();
+  assert.match(html, /Notes is not running at the moment/);
+  assert.match(html, /href="https:\/\/notes\.lab\.example\.org\/"/, 'with a link to try again');
+  assert.match(await (await app.request('/unavailable?service=nonsense')).text(), /This service is not running/);
+});

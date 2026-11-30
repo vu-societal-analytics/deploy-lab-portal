@@ -179,6 +179,10 @@ setTimeout(() => {
     check('mfa: required, with a second factor: allowed', (await json(admin)).service === 'secret');
     await admin.goto('https://admintool.lab.test/');
     check('admins only: allowed for the admin', (await json(admin)).service === 'admintool');
+    await admin.goto('https://down.lab.test/');
+    check('a service that is not running: the portal explains', admin.url() === `${PORTAL}/unavailable?service=down` && (await admin.content()).includes('Down is not running at the moment'));
+    const gone = await curl('https://gone.lab.test/api', ['-X', 'POST']);
+    check('... and other clients get a short error', gone.status === 503 && gone.body.includes('not running'), `${gone.status} ${gone.body}`);
 
     // ---- Invitations
     const invite = async (email, name) => {
