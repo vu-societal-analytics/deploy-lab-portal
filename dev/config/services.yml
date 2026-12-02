@@ -3,10 +3,9 @@
 services:
   notes:
     name: Notes
-    description: For lab members, with an API path for scripts
+    description: For lab members
     upstream: 127.0.0.1:8001
     mfa: optional
-    api_bypass: [/api/*]
   secret:
     name: Secret
     description: Only with a second factor

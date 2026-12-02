@@ -9,10 +9,6 @@
 #   mfa                   required (only with a login with a second factor) or optional; must be set,
 #                         except with access: public. The portal asks everyone without a second factor
 #                         to add one, and services with mfa: required ask again when needed.
-#   api_bypass            RISKY: paths where requests with any Authorization header skip the lab login.
-#                         Caddy doesn't check the key: only for apps that check every request under these
-#                         paths themselves; anything they leave open there becomes public. For an app with
-#                         its own login, prefer access: public. See the README (Access rules).
 #   max_upload, timeout   for large uploads and long requests, e.g. 2.5GB and 3000s
 #   session_idle,         this app's own session limits instead of the defaults (30m idle, 24h in total),
 #   session_max           e.g. 8h and 7d for a notebook server that runs without the user doing anything.

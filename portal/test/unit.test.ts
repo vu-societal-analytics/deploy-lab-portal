@@ -8,7 +8,7 @@ import { hasMfa, identityOf } from '../src/oidc.ts';
 const D = 'lab.example.org';
 const svc = (over: Partial<Service> = {}): Service => ({
   id: 'whisper', host: `whisper.${D}`, name: 'Whisper', description: '', upstream: '127.0.0.1:9000',
-  access: 'members', mfa: 'optional', apiBypass: [], show: true, ...over,
+  access: 'members', mfa: 'optional', show: true, ...over,
 });
 const ISS = 'https://id.example.org/realms/idp';
 const m = { isAdmin: (p: { sub: string }) => p.sub === 'admin', isMember: (p: { sub: string }) => p.sub === 'member' };
@@ -39,7 +39,7 @@ test('only addresses in the lab zone to return to', () => {
 });
 
 test('services.yml', () => {
-  const s = parseServices(`services:\n  whisper:\n    upstream: 127.0.0.1:9000\n    mfa: required\n    api_bypass: [/api/*]\n    max_upload: 2.5GB\n    timeout: 3000s\n`, D);
+  const s = parseServices(`services:\n  whisper:\n    upstream: 127.0.0.1:9000\n    mfa: required\n    max_upload: 2.5GB\n    timeout: 3000s\n`, D);
   assert.equal(s[0].host, `whisper.${D}`);
   assert.equal(s[0].access, 'members');
   assert.equal(parseServices('services:\n  a:\n    upstream: 127.0.0.1:1\n    access: public\n', D)[0].mfa, 'optional');
@@ -51,7 +51,7 @@ test('services.yml', () => {
     'services:\n  a:\n    upstream: 127.0.0.1:1\n    mfa: optional\n    typo: 1',
     'services:\n  a:\n    upstream: 127.0.0.1:1\n    mfa: sometimes',
     'services:\n  a:\n    upstream: 127.0.0.1:1\n    access: public\n    mfa: required',
-    'services:\n  a:\n    upstream: 127.0.0.1:1\n    mfa: optional\n    api_bypass: [api]',
+    'services:\n  a:\n    upstream: 127.0.0.1:1\n    mfa: optional\n    api_bypass: [/api/*]', // removed: an app with its own login is public
     'services:\n  a:\n    upstream: "127.0.0.1:1\\n}\\nevil {"\n    mfa: optional',
   ]) assert.throws(() => parseServices(bad, D), undefined, bad);
 });
@@ -68,11 +68,11 @@ test('admins.yml', () => {
 });
 
 test('Caddyfile', () => {
-  const services = parseServices(`services:\n  whisper:\n    upstream: 127.0.0.1:9000\n    mfa: optional\n    api_bypass: [/api/*]\n    timeout: 300s\n  open:\n    upstream: 127.0.0.1:9001\n    access: public\n`, D);
+  const services = parseServices(`services:\n  whisper:\n    upstream: 127.0.0.1:9000\n    mfa: optional\n    timeout: 300s\n  open:\n    upstream: 127.0.0.1:9001\n    access: public\n`, D);
   const f = renderCaddyfile(services, { labDomain: D, portalUpstream: '127.0.0.1:3000', acmeEmail: 'a@x.org' });
   assert.match(f, new RegExp(`^${D} \\{[\\s\\S]*respond @auth 404`, 'm'), 'the authorization endpoint is closed on the portal site');
   assert.match(f, /whisper\.lab\.example\.org \{\n\trequest_header -X-Auth-Request-Email\n\trequest_header -X-Auth-Request-User/);
-  assert.match(f, /@api \{\n\t\tpath \/api\/\*\n\t\theader Authorization \*/);
+  assert.doesNotMatch(f, /Authorization/, 'no way around the lab login');
   assert.match(f, /forward_auth 127\.0\.0\.1:3000 \{\n\t\t\turi \/auth/);
   const open = f.slice(f.indexOf('open.lab'));
   assert.doesNotMatch(open, /forward_auth/, 'public: no lab login');

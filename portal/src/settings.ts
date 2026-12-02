@@ -21,8 +21,6 @@ export type Service = {
   access: Access;
   /** required: a login with a second factor (asked when needed); optional: any login. Always set explicitly. */
   mfa: 'required' | 'optional';
-  /** Paths where a request with an Authorization header skips the lab login (the service checks its own key) */
-  apiBypass: string[];
   /** Optional Caddy settings */
   maxUpload?: string;
   timeout?: string;
@@ -43,7 +41,6 @@ export type Admin = { sub: string; name: string };
 const HOSTNAME = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
 const SUBDOMAIN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const UPSTREAM = /^[a-zA-Z0-9.-]+:\d{1,5}$/;
-const PATH = /^\/[A-Za-z0-9._~\/-]*\*?$/;
 const SIZE = /^\d+(\.\d+)?(KB|MB|GB)?$/i;
 const DURATION = /^\d+(ms|s|m|h)$/;
 const SPAN = /^(\d+)(s|m|h|d)$/;
@@ -69,7 +66,7 @@ export function parseServices(text: string, labDomain: string, file = 'services.
   for (const [id, raw] of Object.entries<any>(entries)) {
     if (!SUBDOMAIN.test(id)) fail(file, `"${id}" is not a valid subdomain name`);
     if (!raw || typeof raw !== 'object') fail(file, `${id}: settings missing`);
-    const known = ['name', 'description', 'upstream', 'access', 'mfa', 'api_bypass', 'max_upload', 'timeout', 'session_idle', 'session_max', 'show'];
+    const known = ['name', 'description', 'upstream', 'access', 'mfa', 'max_upload', 'timeout', 'session_idle', 'session_max', 'show'];
     for (const key of Object.keys(raw)) if (!known.includes(key)) fail(file, `${id}: unknown setting "${key}"`);
     const upstream = String(raw.upstream ?? '');
     if (!UPSTREAM.test(upstream)) fail(file, `${id}: upstream must be host:port, e.g. 127.0.0.1:9000`);
@@ -78,10 +75,6 @@ export function parseServices(text: string, labDomain: string, file = 'services.
     if (access === 'public' && raw.mfa !== undefined) fail(file, `${id}: mfa has no effect with access: public`);
     const mfa = access === 'public' ? 'optional' : raw.mfa;
     if (!['required', 'optional'].includes(mfa)) fail(file, `${id}: set mfa to required or optional (whether the service needs a login with a second factor)`);
-    const apiBypass = raw.api_bypass ?? [];
-    if (!Array.isArray(apiBypass) || !apiBypass.every((p: unknown) => typeof p === 'string' && PATH.test(p)))
-      fail(file, `${id}: api_bypass must be a list of paths, e.g. [/api/*]`);
-    if (access === 'public' && apiBypass.length) fail(file, `${id}: api_bypass has no effect with access: public`);
     if (raw.max_upload !== undefined && !SIZE.test(String(raw.max_upload))) fail(file, `${id}: max_upload must be e.g. 2.5GB`);
     if (raw.timeout !== undefined && !DURATION.test(String(raw.timeout))) fail(file, `${id}: timeout must be e.g. 3000s`);
     const span = {} as { session_idle?: number; session_max?: number };
@@ -99,7 +92,6 @@ export function parseServices(text: string, labDomain: string, file = 'services.
       upstream,
       access,
       mfa,
-      apiBypass,
       maxUpload: raw.max_upload !== undefined ? String(raw.max_upload) : undefined,
       timeout: raw.timeout !== undefined ? String(raw.timeout) : undefined,
       sessionIdle: span.session_idle,

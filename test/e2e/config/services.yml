@@ -1,10 +1,9 @@
 services:
   notes:
     name: Notes
-    description: For members, with an API
+    description: For members
     upstream: 127.0.0.1:9001
     mfa: optional
-    api_bypass: [/api/*]
   secret:
     name: Secret
     description: Needs a second factor

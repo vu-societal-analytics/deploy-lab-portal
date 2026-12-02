@@ -1,6 +1,6 @@
 // The end-to-end test of the lab portal, in a browser: login, membership (requests, invitations), access per
 // service, 2FA, sign-out (and independence from the provider's sign-in session), the session check (sessions
-// ended at the provider end in the portal too), the API bypass, and settings reloads. Run by ./run.sh, which
+// ended at the provider end in the portal too), forged headers, and settings reloads. Run by ./run.sh, which
 // starts Keycloak (realm.json), Mailpit, the portal and Caddy first.
 const { chromium } = require('playwright');
 const crypto = require('node:crypto');
@@ -238,13 +238,11 @@ setTimeout(() => {
     await keycloakLogin(batchUser, 'batch@x.org');
     check('... and the invited person is a member at their first sign-in', (await batchUser.locator('h1').innerText()) === 'Lab services');
 
-    // ---- Requests from other sites, the API bypass, forged headers
+    // ---- Requests from other sites, forged headers
     check('a form post from another site is refused (CSRF)', (await curl(`${PORTAL}/admin/invitations`, ['-X', 'POST', '-H', 'Origin: https://evil.test', '-d', 'email=x@x.org&name=X'])).status === 403);
-    const api = await curl('https://notes.lab.test/api/items', ['-H', 'Authorization: Bearer the-services-own-key', '-H', 'X-Auth-Request-Email: forged@x.org']);
-    check('API path with an Authorization header: reaches the service', api.status === 200 && JSON.parse(api.body).service === 'notes');
-    check('... and forged identity headers are removed', JSON.parse(api.body).email === null);
-    check('API path without an Authorization header: login', (await curl('https://notes.lab.test/api/items')).status === 302);
-    check('other paths with an Authorization header: login', (await curl('https://notes.lab.test/page', ['-H', 'Authorization: Bearer x'])).status === 302);
+    const forged = await curl('https://open.lab.test/', ['-H', 'X-Auth-Request-Email: forged@x.org', '-H', 'X-Auth-Request-User: forged']);
+    check('forged identity headers are removed (a public service)', forged.status === 200 && JSON.parse(forged.body).email === null && JSON.parse(forged.body).user === null, forged.body);
+    check('a request with an Authorization header still needs the lab login', (await curl('https://notes.lab.test/api/items', ['-H', 'Authorization: Bearer x'])).status === 302);
     check('the authorization endpoint is closed on the portal site', (await curl(`${PORTAL}/auth`)).status === 404);
 
     // ---- Settings: a new service; an invalid file keeps the previous settings

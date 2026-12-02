@@ -41,11 +41,6 @@ export function renderCaddyfile(services: Service[], o: CaddyOptions, redirects:
     if (s.access === 'public') {
       out.push(proxy(s, '\t'));
     } else {
-      if (s.apiBypass.length) {
-        out.push(`\t# API requests with their own key (an Authorization header): the service checks the key itself`);
-        out.push(`\t@api {`, `\t\tpath ${s.apiBypass.join(' ')}`, `\t\theader Authorization *`, `\t}`);
-        out.push(`\thandle @api {`, proxy(s, '\t\t'), `\t}`);
-      }
       out.push(`\thandle {`);
       out.push(`\t\tforward_auth ${o.portalUpstream} {`);
       out.push(`\t\t\turi /auth`);
