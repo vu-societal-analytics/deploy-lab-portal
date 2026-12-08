@@ -15,7 +15,7 @@ test('development mode: sign in as any address, with or without a second factor'
   writeFileSync(join(dir, 'admins.yml'), 'admins:\n  admin@example.org: Admin Dev\n');
   const cfg = configWith({ AUTH_DEV_MODE: 'true', SERVICES_FILE: join(dir, 'services.yml'), ADMINS_FILE: join(dir, 'admins.yml'), DATABASE_FILE: ':memory:' });
   const db = new Db(':memory:');
-  const settings = new Settings(cfg.servicesFile, cfg.adminsFile, cfg.labDomain);
+  const settings = new Settings(cfg.servicesFile, cfg.labDomain);
   const app = createApp({ cfg, db, settings, issuer: DEV_ISSUER, mail: new Mail(cfg, db, () => []) });
   const origin = { Origin: cfg.portalUrl, 'Content-Type': 'application/x-www-form-urlencoded' };
 

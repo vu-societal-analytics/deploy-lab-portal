@@ -9,6 +9,7 @@ import { Oidc } from './oidc.js';
 import { Mail } from './mail.js';
 import { renderCaddyfile, writeCaddyfile } from './caddy.js';
 import { createApp, DEV_ISSUER } from './app.js';
+import { checkAdmins, migrateAdminsFile } from './admins.js';
 
 const cfg = loadConfig();
 if (cfg.insecureDisable2fa) console.warn('WARNING: AUTH_INSECURE_DISABLE_2FA is on: admin changes and services with mfa: required no longer need a second factor.');
@@ -17,7 +18,7 @@ if (cfg.insecureDisableEmailVerification) console.warn('WARNING: AUTH_INSECURE_D
 if (!cfg.devMode && !cfg.sessionCheck) console.warn('OIDC_SESSION_CHECK is off: sessions continue when they are ended at the provider (e.g. a user who is disabled).');
 if (cfg.devMode) console.warn('DEVELOPMENT MODE (AUTH_DEV_MODE): no OIDC provider, anyone can sign in as anyone. Only on this computer.');
 
-const settings = new Settings(cfg.servicesFile, cfg.adminsFile, cfg.labDomain);
+const settings = new Settings(cfg.servicesFile, cfg.labDomain);
 // In development mode there is no Caddy: no Caddyfile
 const caddy = () => {
   if (cfg.devMode) return;
@@ -47,7 +48,10 @@ for (let attempt = 1; !oidc && !cfg.devMode; attempt++) {
 }
 
 const issuer = oidc?.issuer ?? DEV_ISSUER;
-const mail = new Mail(cfg, db, () => db.emailsOf(settings.admins.map((a) => a.sub), issuer));
+const moved = migrateAdminsFile(db, cfg.adminsFile, issuer);
+if (moved) console.log(`${moved} admin(s) moved from ${cfg.adminsFile} into the portal (Admin page, Admins): that file is no longer used, and can be deleted`);
+checkAdmins(db, cfg.adminEmail);
+const mail = new Mail(cfg, db, () => db.notifiedAdminEmails());
 const app = new Hono();
 app.use('/static/*', serveStatic({ root: './public', rewriteRequestPath: (p) => p.replace(/^\/static/, '') }));
 app.route('/', createApp({ cfg, db, settings, oidc, issuer, mail }));

@@ -38,7 +38,33 @@ a:hover { color: var(--sal-blue-dark); }
 .brand .sub { display: block; font-size: 0.85rem; color: var(--sal-muted); }
 
 nav { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; font-size: 0.95rem; }
-nav .who { color: var(--sal-muted); }
+/* The user menu: a <details> (no JavaScript) */
+.usermenu { position: relative; }
+.usermenu summary { cursor: pointer; list-style: none; color: var(--sal-blue); padding: 0.3rem 0.6rem; border: 1px solid var(--sal-line); border-radius: 6px; background: #fff; }
+.usermenu summary::-webkit-details-marker { display: none; }
+.usermenu summary::after { content: " ▾"; font-size: 0.8em; }
+.usermenu .menu {
+  position: absolute; right: 0; top: calc(100% + 0.4rem); z-index: 10; min-width: 13rem;
+  display: flex; flex-direction: column; gap: 0.6rem; padding: 0.8rem 1rem;
+  background: #fff; border: 1px solid var(--sal-line); border-radius: 8px; box-shadow: 0 6px 20px rgba(1, 64, 100, 0.12);
+}
+.usermenu .menu .muted { font-size: 0.85rem; overflow-wrap: anywhere; }
+.usermenu .menu button.link { text-align: left; }
+
+/* The admin tabs, and pages of long lists */
+.tabs { display: flex; gap: 0.25rem; border-bottom: 1px solid var(--sal-line); margin: 0 0 1.25rem; flex-wrap: wrap; }
+.tabs a { padding: 0.5rem 0.9rem; text-decoration: none; color: var(--sal-muted); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs a:hover { color: var(--sal-blue); }
+.tabs a.active { color: var(--sal-blue); border-bottom-color: var(--sal-blue); font-weight: 600; }
+.count { display: inline-block; margin-left: 0.35rem; padding: 0 0.45rem; border-radius: 999px; background: var(--sal-blue); color: #fff; font-size: 0.75rem; line-height: 1.4rem; }
+.tag { margin-left: 0.5rem; padding: 0.05rem 0.4rem; border-radius: 4px; background: var(--sal-line); color: var(--sal-muted); font-size: 0.75rem; }
+.pager { display: flex; justify-content: space-between; align-items: center; margin: 1rem 0; }
+.search { margin-bottom: 1rem; }
+
+/* The profile */
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.4rem 1.25rem; margin: 0 0 1rem; }
+.facts dt { color: var(--sal-muted); }
+.facts dd { margin: 0; }
 nav form { margin: 0; }
 
 main { max-width: 860px; margin: 0 auto; padding: 1.5rem 1rem 3rem; }

@@ -1,6 +1,6 @@
-// services.yml (the services and their access rules) and admins.yml (the lab admins, by account ID).
-// Both are edited on the server and only read by the portal: the portal never writes them.
-// Everything the portal itself changes (members, invitations, requests) is in its database.
+// services.yml (the services, links and redirects, and their access rules): edited on the server and only read by
+// the portal, which never writes it. Everything the portal itself changes (members, admins, invitations, requests)
+// is in its database. admins.yml was the list of admins until v0.1.1: it is only read once, to move them into the database.
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
@@ -59,7 +59,7 @@ function icon(file: string, id: string, value: unknown): string | undefined {
 /** An old address that now redirects (permanently, keeping the path) to another site, e.g. after a move under lab. */
 export type Redirect = { from: string; to: string };
 
-/** A lab admin: the account ID (the sub claim of the provider) and a name, for people reading the file. */
+/** A lab admin in admins.yml (until v0.1.1): the account ID (the sub claim of the provider) and a name. */
 export type Admin = { sub: string; name: string };
 
 const HOSTNAME = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
@@ -191,12 +191,11 @@ export class Settings {
   services: Service[] = [];
   links: Link[] = [];
   redirects: Redirect[] = [];
-  admins: Admin[] = [];
   private stamp = '';
   private checkedAt = 0;
   onChange?: () => void;
 
-  constructor(private servicesFile: string, private adminsFile: string, private labDomain: string) {
+  constructor(private servicesFile: string, private labDomain: string) {
     this.reload(true);
   }
 
@@ -206,7 +205,7 @@ export class Settings {
   }
 
   private currentStamp(): string {
-    return [this.servicesFile, this.adminsFile].map((f) => statSync(f).mtimeMs).join('/');
+    return String(statSync(this.servicesFile).mtimeMs);
   }
 
   /** Throws on invalid files at startup; later, an invalid change is logged and the last good settings stay. */
@@ -218,11 +217,9 @@ export class Settings {
       const redirects = parseRedirects(text, this.labDomain, services, this.servicesFile);
       for (const item of [...services, ...links])
         if (item.icon && !existsSync(join(this.iconsDir, item.icon))) fail(this.servicesFile, `${item.id}: icon ${item.icon} is not in ${this.iconsDir}`);
-      const admins = parseAdmins(readFileSync(this.adminsFile, 'utf8'), this.adminsFile);
       this.services = services;
       this.links = links;
       this.redirects = redirects;
-      this.admins = admins;
       this.stamp = this.currentStamp();
       this.onChange?.();
     } catch (error) {
@@ -254,10 +251,5 @@ export class Settings {
 
   serviceForHost(host: string): Service | undefined {
     return this.services.find((s) => s.host === host.toLowerCase());
-  }
-
-  /** Admins are listed by account ID; the portal accepts logins from one provider only. */
-  isAdmin(sub: string): boolean {
-    return this.admins.some((a) => a.sub === sub);
   }
 }

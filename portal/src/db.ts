@@ -1,6 +1,9 @@
 // The portal's own data, in one SQLite file in ./data: everything the portal itself changes.
-//   users        everyone who signed in, by issuer + account ID (iss, sub), with their current email address
+//   users        everyone who signed in, by issuer + account ID (iss, sub), with their current email address, and
+//                what they tell about themselves (institution, department: only information for the admins)
 //   members      lab members (approved by an admin, or joined through an invitation)
+//   admins       lab admins (by account; the first one from ADMIN_EMAIL), and whether they get request emails
+//   admin_invitations  email addresses invited as admin: the first sign-in with that verified address
 //   invitations  email addresses an admin invited: the first sign-in with that verified address becomes a member
 //   requests     membership requests
 //   sessions     sign-ins (the cookie holds a random token; only its hash is stored), and logins in progress
@@ -13,15 +16,45 @@ import { dirname, join } from 'node:path';
 /** A person, as the provider identifies them: the issuer and the account ID (sub) */
 export type Id = { iss: string; sub: string };
 
-export type UserRow = Id & { email: string; email_verified: number; name: string | null; first_login: number; last_login: number };
+export type UserRow = Id & {
+  email: string;
+  email_verified: number;
+  name: string | null;
+  institution: string | null;
+  department: string | null;
+  first_login: number;
+  last_login: number;
+};
 
-export type MemberRow = Id & { email: string; name: string | null; last_login: number; added_by: string; added_at: number };
+/** What users tell about themselves (optional, for the admins) */
+export type Profile = { institution: string; department: string };
+
+export type MemberRow = Id & {
+  email: string;
+  name: string | null;
+  institution: string | null;
+  department: string | null;
+  last_login: number;
+  added_by: string;
+  added_at: number;
+};
+
+/** A lab admin; email and name are missing until they signed in once */
+export type AdminRow = Id & { email: string | null; name: string | null; notify: number; added_by: string; added_at: number };
+
+export type AdminInvitationRow = { email: string; added_by: string; added_at: number };
+
+/** One page of a longer list */
+export type Page<T> = { rows: T[]; total: number; page: number; pages: number };
+export const PAGE_SIZE = 50;
 
 export type InvitationRow = { email: string; name: string; added_by: string; added_at: number };
 
 export type RequestRow = Id & {
   id: number;
   email: string;
+  institution: string | null;
+  department: string | null;
   name: string;
   message: string;
   status: 'pending' | 'approved' | 'rejected';
@@ -51,7 +84,7 @@ export type LoginRow = { state: string; nonce: string; verifier: string; rd: str
 
 export type LogRow = { at: number; actor: string; action: string; subject: string };
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const now = () => Math.floor(Date.now() / 1000);
 
 export class Db {
@@ -60,23 +93,30 @@ export class Db {
   constructor(file: string) {
     if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
-    const version = (this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+    const version = this.version();
     const empty = !this.db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table'`).get();
     // From v0.1.0 (version 2): only the sessions changed, so they start over (everyone signs in again once);
     // users, members, invitations, requests and the log stay
     if (!empty && version === 2) this.db.exec('DROP INDEX IF EXISTS sessions_sid; DROP TABLE sessions; PRAGMA user_version = 3;');
-    else if (!empty && version !== SCHEMA_VERSION)
-      throw new Error(`${file} has database version ${version}, this portal needs ${SCHEMA_VERSION}: see the README (Updates)`);
+    // From v0.1.1 (version 3): institution and department; the admins (new tables, created below)
+    if (!empty && this.version() === 3)
+      this.db.exec('ALTER TABLE users ADD COLUMN institution TEXT; ALTER TABLE users ADD COLUMN department TEXT; PRAGMA user_version = 4;');
+    if (!empty && this.version() !== SCHEMA_VERSION)
+      throw new Error(`${file} has database version ${this.version()}, this portal needs ${SCHEMA_VERSION}: see the README (Updates)`);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS users (
         iss TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, email_verified INTEGER NOT NULL, name TEXT,
-        first_login INTEGER NOT NULL, last_login INTEGER NOT NULL, PRIMARY KEY (iss, sub));
+        first_login INTEGER NOT NULL, last_login INTEGER NOT NULL, institution TEXT, department TEXT, PRIMARY KEY (iss, sub));
       CREATE INDEX IF NOT EXISTS users_email ON users (email);
       CREATE TABLE IF NOT EXISTS members (
         iss TEXT NOT NULL, sub TEXT NOT NULL, added_by TEXT NOT NULL, added_at INTEGER NOT NULL,
         PRIMARY KEY (iss, sub), FOREIGN KEY (iss, sub) REFERENCES users (iss, sub));
+      CREATE TABLE IF NOT EXISTS admins (
+        iss TEXT NOT NULL, sub TEXT NOT NULL, notify INTEGER NOT NULL, added_by TEXT NOT NULL, added_at INTEGER NOT NULL,
+        PRIMARY KEY (iss, sub));
+      CREATE TABLE IF NOT EXISTS admin_invitations (email TEXT PRIMARY KEY, added_by TEXT NOT NULL, added_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS invitations (
         email TEXT PRIMARY KEY, name TEXT NOT NULL, added_by TEXT NOT NULL, added_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS requests (
@@ -99,8 +139,22 @@ export class Db {
     `);
   }
 
-  /** Runs fn in one transaction (all or nothing). */
+  private version(): number {
+    return (this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  }
+
+  private inTransaction = false;
+  /** Runs fn in one transaction (all or nothing); inside another transaction, fn simply becomes part of it. */
   transaction<T>(fn: () => T): T {
+    if (this.inTransaction) return fn();
+    this.inTransaction = true;
+    try {
+      return this.run(fn);
+    } finally {
+      this.inTransaction = false;
+    }
+  }
+  private run<T>(fn: () => T): T {
     this.db.exec('BEGIN');
     try {
       const result = fn();
@@ -148,28 +202,77 @@ export class Db {
       | UserRow
       | undefined;
   }
-  emailsOf(subs: string[], iss: string): string[] {
-    if (!subs.length) return [];
-    const rows = this.db
-      .prepare(`SELECT email FROM users WHERE iss = ? AND sub IN (${subs.map(() => '?').join(',')})`)
-      .all(iss, ...subs) as { email: string }[];
-    return rows.map((r) => r.email);
+  /** What the user tells about themselves (both optional) */
+  setProfile(id: Id, p: Profile) {
+    this.db
+      .prepare(`UPDATE users SET institution = ?, department = ? WHERE iss = ? AND sub = ?`)
+      .run(p.institution || null, p.department || null, id.iss, id.sub);
+  }
+
+  // ---- Admins (by account), and admin invitations (by email address, until the first sign-in)
+  isAdmin(id: Id): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM admins WHERE iss = ? AND sub = ?`).get(id.iss, id.sub);
+  }
+  admins(): AdminRow[] {
+    return this.db
+      .prepare(
+        `SELECT a.iss, a.sub, u.email, u.name, a.notify, a.added_by, a.added_at
+         FROM admins a LEFT JOIN users u USING (iss, sub) ORDER BY COALESCE(u.name, u.email, a.sub)`,
+      )
+      .all() as AdminRow[];
+  }
+  /** Admins are always members too */
+  addAdmin(id: Id, by: string) {
+    this.transaction(() => {
+      this.db.prepare(`INSERT OR IGNORE INTO admins VALUES (?,?,1,?,?)`).run(id.iss, id.sub, by, now());
+      if (this.db.prepare(`SELECT 1 FROM users WHERE iss = ? AND sub = ?`).get(id.iss, id.sub)) this.addMember(id, by);
+    });
+  }
+  removeAdmin(id: Id): boolean {
+    return Number(this.db.prepare(`DELETE FROM admins WHERE iss = ? AND sub = ?`).run(id.iss, id.sub).changes) > 0;
+  }
+  setAdminNotify(id: Id, notify: boolean) {
+    this.db.prepare(`UPDATE admins SET notify = ? WHERE iss = ? AND sub = ?`).run(notify ? 1 : 0, id.iss, id.sub);
+  }
+  /** Where membership requests are announced: the admins who chose to get them */
+  notifiedAdminEmails(): string[] {
+    return this.admins().filter((a) => a.notify && a.email).map((a) => a.email!);
+  }
+  adminInvitations(): AdminInvitationRow[] {
+    return this.db.prepare(`SELECT * FROM admin_invitations ORDER BY added_at`).all() as AdminInvitationRow[];
+  }
+  getAdminInvitation(email: string): AdminInvitationRow | undefined {
+    return this.db.prepare(`SELECT * FROM admin_invitations WHERE email = ?`).get(email) as AdminInvitationRow | undefined;
+  }
+  addAdminInvitation(email: string, by: string) {
+    this.db.prepare(`INSERT OR REPLACE INTO admin_invitations VALUES (?,?,?)`).run(email, by, now());
+  }
+  removeAdminInvitation(email: string): boolean {
+    return Number(this.db.prepare(`DELETE FROM admin_invitations WHERE email = ?`).run(email).changes) > 0;
   }
 
   // ---- Members
   isMember(id: Id): boolean {
     return !!this.db.prepare(`SELECT 1 FROM members WHERE iss = ? AND sub = ?`).get(id.iss, id.sub);
   }
-  members(): MemberRow[] {
-    return this.db
-      .prepare(
-        `SELECT m.iss, m.sub, u.email, u.name, u.last_login, m.added_by, m.added_at
-         FROM members m JOIN users u USING (iss, sub) ORDER BY COALESCE(u.name, u.email)`,
-      )
-      .all() as MemberRow[];
+  private memberSelect = `SELECT m.iss, m.sub, u.email, u.name, u.institution, u.department, u.last_login, m.added_by, m.added_at
+    FROM members m JOIN users u USING (iss, sub)`;
+  /** One page of the members, optionally only those whose name, email address, institution or department contains q */
+  members(q = '', page = 1): Page<MemberRow> {
+    const where = q ? `WHERE (COALESCE(u.name, '') || ' ' || u.email || ' ' || COALESCE(u.institution, '') || ' ' || COALESCE(u.department, '')) LIKE ? ESCAPE '\\'` : '';
+    const args = q ? [`%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`] : [];
+    const total = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM members m JOIN users u USING (iss, sub) ${where}`).get(...args) as { n: number }).n);
+    return this.page(total, page, (offset) =>
+      this.db.prepare(`${this.memberSelect} ${where} ORDER BY COALESCE(u.name, u.email) LIMIT ? OFFSET ?`).all(...args, PAGE_SIZE, offset) as MemberRow[],
+    );
   }
   memberByEmail(email: string): MemberRow | undefined {
-    return this.members().find((m) => m.email === email);
+    return this.db.prepare(`${this.memberSelect} WHERE u.email = ?`).get(email) as MemberRow | undefined;
+  }
+  private page<T>(total: number, page: number, rows: (offset: number) => T[]): Page<T> {
+    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const p = Math.min(Math.max(1, Math.floor(page) || 1), pages);
+    return { rows: rows((p - 1) * PAGE_SIZE), total, page: p, pages };
   }
   addMember(id: Id, by: string) {
     this.db.prepare(`INSERT OR IGNORE INTO members VALUES (?,?,?,?)`).run(id.iss, id.sub, by, now());
@@ -193,7 +296,7 @@ export class Db {
   }
 
   // ---- Membership requests
-  private requestSelect = `SELECT r.*, u.email FROM requests r JOIN users u USING (iss, sub)`;
+  private requestSelect = `SELECT r.*, u.email, u.institution, u.department FROM requests r JOIN users u USING (iss, sub)`;
   /** The person's most recent request */
   lastRequestOf(id: Id): RequestRow | undefined {
     return this.db.prepare(`${this.requestSelect} WHERE r.iss = ? AND r.sub = ? ORDER BY r.id DESC LIMIT 1`).get(id.iss, id.sub) as
@@ -276,8 +379,12 @@ export class Db {
   log(actor: string, action: string, subject: string) {
     this.db.prepare(`INSERT INTO log (at, actor, action, subject) VALUES (?,?,?,?)`).run(now(), actor, action, subject);
   }
-  recentLog(limit = 50): LogRow[] {
-    return this.db.prepare(`SELECT at, actor, action, subject FROM log ORDER BY id DESC LIMIT ?`).all(limit) as LogRow[];
+  /** The log, newest first, one page at a time */
+  logPage(page = 1): Page<LogRow> {
+    const total = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM log`).get() as { n: number }).n);
+    return this.page(total, page, (offset) =>
+      this.db.prepare(`SELECT at, actor, action, subject FROM log ORDER BY id DESC LIMIT ? OFFSET ?`).all(PAGE_SIZE, offset) as LogRow[],
+    );
   }
 
   getMeta(key: string): string | undefined {

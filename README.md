@@ -31,7 +31,6 @@ that says so, instead of a bare error; other clients get a short `503`.
 | where                   | what                                                                     | changed by |
 |-------------------------|--------------------------------------------------------------------------|------------|
 | `config/services.yml`   | the services: address, upstream, who may use them, second factor or not  | admins, over SSH |
-| `config/admins.yml`     | the lab admins, by account ID                                            | admins, over SSH |
 | `config/icons/`         | images for the cards on the portal (`icon:` in `services.yml`)            | admins, over SSH |
 | `config/caddy/*.caddy`  | other sites on this server, outside the lab zone (plain Caddy configuration) | admins, over SSH |
 | `.env`                  | the provider, the client secret, email, session times                    | admins, over SSH |
@@ -51,8 +50,16 @@ AnnoTinder. The email address is stored too (updated at every sign-in), for emai
 - **Invitations:** an admin invites an email address on the admin page (the person gets an email). The
   first sign-in with that address, verified by the provider, makes them a member; the invitation is then
   used up. Someone who already signed in with that verified address becomes a member at once.
-- **Admins** are listed in `admins.yml` by account ID. Everyone sees their account ID at the bottom of
-  the portal once signed in.
+- **Admins** are in the database too, managed on the admin page (**Admins** tab) by email address: someone
+  who already signed in with it becomes admin at once, otherwise at their first sign-in. Every change to the
+  admins is emailed to all admins, and needs a recent login with a second factor; the last admin can't be
+  removed. Per admin a switch for the emails about membership requests (at least one admin keeps them).
+  The first admin comes from `ADMIN_EMAIL` in `.env`: while there are no admins at all, the verified
+  account with that address becomes admin at sign-in. (Until v0.1.1 the admins were in `config/admins.yml`:
+  at the first start of a newer version they move into the database, and that file is no longer used.)
+- **Profile:** everyone can give an institution and a department (both optional, only information for the
+  admins) on the request form and on their **Profile** page (the user menu, top right), which also shows
+  their account ID.
 - **Services receive** `X-Auth-Request-User` (the account ID: use this to recognize people) and
   `X-Auth-Request-Email`. Caddy removes both from incoming requests, so they can't be forged.
 
@@ -131,7 +138,6 @@ On the lab server, in `/opt/lab-portal`, as the account that owns the apps (`sal
    sudo -u sal curl -fsSLO $R/compose.yml
    sudo -u sal curl -fsSL -o .env $R/.env.example && sudo -u sal chmod 600 .env
    sudo -u sal curl -fsSL -o config/services.yml $R/config/services.example.yml
-   sudo -u sal curl -fsSL -o config/admins.yml $R/config/admins.example.yml
    echo "APP_USER=$(id -u sal):$(id -g sal)"                    # put this line in .env
    sudoedit -u sal .env                                        # fill in: APP_USER, LAB_DOMAIN, OIDC_*, SMTP_*
    ```
@@ -145,13 +151,14 @@ On the lab server, in `/opt/lab-portal`, as the account that owns the apps (`sal
    ```
 4. **DNS**: `lab.<domain>` and `*.lab.<domain>` point to the server. Caddy gets a certificate per
    address from Let's Encrypt.
-5. **The first admin**: sign in on `https://<LAB_DOMAIN>`, copy the account ID from the bottom of the
-   page into `config/admins.yml` (replacing the example), and reload the page: the **Admin** link appears.
+5. **The first admin**: `ADMIN_EMAIL` in `.env` (your own address). Sign in on `https://<LAB_DOMAIN>` with
+   that address: the **Admin** link appears. Add the other admins on the **Admins** tab.
 
 ## Daily use
 
-- **Members**: on `https://<LAB_DOMAIN>/admin`: approve or reject requests, invite people by email
-  address (one, or a pasted list at once, with or without invitation emails), remove members.
+- **Members**: on `https://<LAB_DOMAIN>/admin`, in tabs: approve or reject requests, invite people by
+  email address (one, or a pasted list at once, with or without invitation emails), find and remove
+  members (search, 50 per page), and the log.
 - **Add or change a service**: edit `config/services.yml`. The portal checks the file; when it is
   invalid it keeps the previous settings and logs why (`docker compose logs portal`).
 - **A site elsewhere on the portal** (e.g. AmCAT on another server): add it under `links:` in
@@ -171,7 +178,7 @@ On the lab server, in `/opt/lab-portal`, as the account that owns the apps (`sal
   for `services.yml`): `sudo docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile`. These
   sites have no lab login. Never an address under `lab.`: such a site would get the lab's login cookie,
   so those go in `services.yml`.
-- **Admins**: edit `config/admins.yml`.
+- **Admins**: on the admin page, **Admins** tab.
 - **Update**: download the `compose.yml` of the new version (it names its own image), then
   `sudo docker compose pull && sudo docker compose up -d`. If the portal then refuses to start with
   "has database version", the database format changed: see the release notes of that version.
@@ -224,7 +231,8 @@ Files in `portal/src`:
 | `app.tsx`     | the routes: login, callback, forward auth, sign-out, membership, admin   |
 | `authz.ts`    | the access decision per service, and safe return addresses               |
 | `oidc.ts`     | OIDC login (PKCE, state, nonce), the session check, sign-out             |
-| `settings.ts` | reads and validates services.yml and admins.yml, reloads on change       |
+| `settings.ts` | reads and validates services.yml, reloads on change                      |
+| `admins.ts`   | the first admin (ADMIN_EMAIL), and admins.yml of v0.1.1 moved once       |
 | `caddy.ts`    | the Caddyfile from services.yml                                          |
 | `db.ts`       | the SQLite database and its daily copy                                   |
 | `mail.ts`     | notifications to admins (throttled, daily reminder), invitations, welcome |

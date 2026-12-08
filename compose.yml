@@ -26,7 +26,7 @@ services:
     ports:
       - "127.0.0.1:3080:3000"
     volumes:
-      # services.yml and admins.yml: edited on the server, only read by the portal
+      # services.yml, icons/ and caddy/: edited on the server, only read by the portal (admins.yml of v0.1.1: read once)
       - ./config:/config:ro
       # The Caddyfile the portal generates from services.yml
       - ./caddy:/caddy

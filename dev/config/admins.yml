@@ -1,3 +1,0 @@
-# The dev admin. In development mode the account ID is the email address you sign in with.
-admins:
-  admin@example.org: Admin Dev

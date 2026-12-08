@@ -138,26 +138,30 @@ setTimeout(() => {
     await admin.goto(`${PORTAL}/`);
     await admin.click('a.button:has-text("Sign in")');
     await keycloakLogin(admin, 'admin@x.org', { otp: true });
-    check('the admin (in admins.yml by account ID) sees the services', (await admin.locator('.services').innerText()).includes('Admin tool'));
-    check('the account ID is shown', (await admin.locator('footer').innerText()).includes(ADMIN_ID));
-    check('"Account settings" links to the provider\'s account page', (await admin.getByRole('link', { name: 'Account settings' }).getAttribute('href')) === `${KC}/realms/test/account`);
-    await admin.goto(`${PORTAL}/admin`);
-    check('the admin page lists the admin, with the address from the login', (await admin.locator('main').innerText()).includes('Admin Test (admin@x.org)'));
+    check('the admin (moved from admins.yml into the portal) sees the services', (await admin.locator('.services').innerText()).includes('Admin tool'));
+    check('"Sign-in & security" in the user menu: the provider\'s account page', (await admin.locator('.usermenu a', { hasText: 'Sign-in & security' }).getAttribute('href')) === `${KC}/realms/test/account`);
+    await admin.goto(`${PORTAL}/profile`);
+    check('the profile shows the account ID', (await admin.locator('main').innerText()).includes(ADMIN_ID));
+    await admin.goto(`${PORTAL}/admin/admins`);
+    const adminsTab = await admin.locator('main').innerText();
+    check('the Admins tab lists the admin, with the address from the login', adminsTab.includes('admin@x.org') && adminsTab.includes('Request emails: on'));
 
     // ---- A membership request
     const applicant = await person();
     await applicant.goto('https://notes.lab.test/some/page');
     await keycloakLogin(applicant, 'applicant@x.org');
     check('a non-member is sent to the membership page', applicant.url().startsWith(`${PORTAL}/access`) && (await applicant.content()).includes('Request membership'));
-    ids.applicant = (await applicant.locator('footer code').innerText()).trim();
+    ids.applicant = (await kcAdmin('GET', '/users?email=applicant@x.org&exact=true'))[0].id;
     await applicant.fill('input[name=name]', 'Ann Applicant');
+    await applicant.fill('input[name=institution]', 'Example University');
     await applicant.fill('textarea[name=message]', 'PhD student, X project');
     await applicant.click('button:has-text("Request membership")');
     check('the request is waiting', (await applicant.content()).includes('is waiting for a lab admin'));
     check('the admins get an email', !!(await until(async () => (await mails('admin@x.org')).find((m) => m.Subject === 'Lab membership requests'))));
 
     await admin.goto(`${PORTAL}/admin`);
-    check('the admin page shows the request', (await admin.locator('main').innerText()).includes('PhD student, X project'));
+    const requestsTab = await admin.locator('main').innerText();
+    check('the Requests tab shows the request, with the institution', requestsTab.includes('PhD student, X project') && requestsTab.includes('Example University'));
     await admin.click('button:has-text("Approve")');
     check('approved: a welcome email', !!(await until(async () => (await mails('applicant@x.org')).find((m) => m.Subject.startsWith('Welcome')))));
 
@@ -190,7 +194,7 @@ setTimeout(() => {
 
     // ---- Invitations
     const invite = async (email, name) => {
-      await admin.goto(`${PORTAL}/admin`);
+      await admin.goto(`${PORTAL}/admin/invite`);
       await admin.fill('form[action="/admin/invitations"] input[name=email]', email);
       await admin.fill('form[action="/admin/invitations"] input[name=name]', name);
       await admin.click('button:has-text("Invite")');
@@ -202,9 +206,10 @@ setTimeout(() => {
     await invitee.goto(`${PORTAL}/login`);
     await keycloakLogin(invitee, 'invitee@x.org');
     check('the first sign-in with the invited, verified address: a member', (await invitee.locator('h1').innerText()) === 'Lab services');
-    await admin.goto(`${PORTAL}/admin`);
-    const adminPage = await admin.locator('main').innerText();
-    check('the invitation is used up, and logged', !adminPage.includes('not signed in yet') && adminPage.includes('invited, joined'));
+    await admin.goto(`${PORTAL}/admin/invite`);
+    const usedUp = !(await admin.locator('main').innerText()).includes('invitee@x.org');
+    await admin.goto(`${PORTAL}/admin/log`);
+    check('the invitation is used up, and logged', usedUp && (await admin.locator('main').innerText()).includes('invited, joined'));
 
     await invite('unverified@x.org', 'Una Unverified');
     const unverified = await person();
@@ -227,8 +232,20 @@ setTimeout(() => {
     await other.goto(`${PORTAL}/`);
     check('... and they see the services', (await other.locator('h1').innerText()) === 'Lab services');
 
+    // ---- Admins: added by email on the Admins tab, every change emailed to all admins
+    await admin.goto(`${PORTAL}/admin/admins`);
+    await admin.fill('form[action="/admin/admins/invite"] input[name=email]', 'other@x.org');
+    await admin.click('button:has-text("Add admin")');
+    check('an admin adds an admin by email (signed in before: at once)', (await admin.locator('.note').innerText()).includes('is now an admin'));
+    check('... and every admin gets an email about it', !!(await until(async () => (await mails('admin@x.org')).find((m) => m.Subject === 'Lab admins changed'))));
+    await other.goto(`${PORTAL}/`);
+    check('... and the new admin sees the Admin link', (await other.locator('header nav').innerText()).includes('Admin'));
+    await admin.goto(`${PORTAL}/admin/admins`);
+    await admin.locator('tr', { hasText: 'other@x.org' }).locator('button:has-text("Remove")').click();
+    check('... and is removed as admin again (staying a member)', !(await admin.locator('main table').first().innerText()).includes('other@x.org'));
+
     // ---- Inviting several people at once (without emails)
-    await admin.goto(`${PORTAL}/admin`);
+    await admin.goto(`${PORTAL}/admin/invite`);
     await admin.click('details.batch summary');
     await admin.fill('form[action="/admin/invitations/batch"] textarea', 'batch@x.org, Bea Batch\nnot an address\nother@x.org\nBatch@x.org');
     await admin.click('form[action="/admin/invitations/batch"] button');
@@ -269,7 +286,7 @@ setTimeout(() => {
     fs.writeFileSync(servicesFile, services);
 
     // ---- Removing a member: at once
-    await admin.goto(`${PORTAL}/admin`);
+    await admin.goto(`${PORTAL}/admin/members`);
     await admin.locator('tr', { hasText: 'applicant@x.org' }).locator('button:has-text("Remove")').click();
     check('... which also ends their session at the provider', !!(await until(async () => (await offlineSessions('applicant@x.org')).length === 0)));
     await applicant.goto('https://notes.lab.test/');
@@ -316,10 +333,11 @@ setTimeout(() => {
     await other.goto('https://notes.lab.test/');
     const seenOtto = await json(other);
     check('a new email address in Keycloak reaches the services at the next session check', seenOtto.email === 'otto@x.org', JSON.stringify(seenOtto));
-    await admin.goto(`${PORTAL}/admin`);
+    await admin.goto(`${PORTAL}/admin/members`);
     check('... and admins see the name from the provider', (await admin.locator('main').innerText()).includes('Otto Renamed'));
 
     // ---- Signing out, here and at the provider
+    await invitee.click('.usermenu summary');
     await invitee.click('button:has-text("Sign out")');
     await invitee.waitForURL(`${PORTAL}/signed-out`);
     check('sign-out ends the offline session at the provider too', (await offlineSessions('invitee@x.org')).length === 0);

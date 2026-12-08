@@ -15,7 +15,7 @@ and "Sign in" shows a form where you type any email address, with or without a s
 development mode the account ID is that email address. The portal refuses to start in development mode
 unless it listens only on this computer (127.0.0.1); never use it on a server.
 
-- **The admin** is `admin@example.org` (in `config/admins.yml`). Admin changes need a sign-in with
+- **The admin** is `admin@example.org` (`ADMIN_EMAIL` in `portal.env`). Admin changes need a sign-in with
   the second factor ticked.
 - **Emails** (invitations, notifications to the admins) are printed in the terminal, not sent.
 - **The services** in `config/services.yml` show up in the overview, but their links don't open
@@ -26,5 +26,4 @@ unless it listens only on this computer (127.0.0.1); never use it on a server.
 | --- | --- |
 | `portal.env` | The portal's settings in development mode |
 | `config/services.yml` | Example services. Edit it while the portal runs: it reloads within seconds |
-| `config/admins.yml` | The admin |
 | `.work/` | The portal's database (not in git). Delete it to start over |

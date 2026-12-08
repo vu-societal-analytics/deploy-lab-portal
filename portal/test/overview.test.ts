@@ -18,7 +18,7 @@ function setup(services: string) {
   writeFileSync(join(dir, 'admins.yml'), 'admins:\n  admin@example.org: Admin\n');
   const cfg = configWith({ AUTH_DEV_MODE: 'true', SERVICES_FILE: join(dir, 'services.yml'), ADMINS_FILE: join(dir, 'admins.yml') });
   const db = new Db(':memory:');
-  const settings = new Settings(cfg.servicesFile, cfg.adminsFile, cfg.labDomain);
+  const settings = new Settings(cfg.servicesFile, cfg.labDomain);
   const app = createApp({ cfg, db, settings, issuer: DEV_ISSUER, mail: new Mail(cfg, db, () => []) });
   const signIn = async (email: string) => {
     const res = await app.request('/login', { method: 'POST', headers: { Origin: cfg.portalUrl, 'Content-Type': 'application/x-www-form-urlencoded' }, body: `email=${encodeURIComponent(email)}` });

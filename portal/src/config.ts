@@ -87,7 +87,10 @@ export function loadConfig() {
     accountUrl: env('OIDC_ACCOUNT_URL', devMode ? `http://localhost:${listenPort}/` : ''),
     /** Files */
     servicesFile: env('SERVICES_FILE', '/config/services.yml'),
+    /** admins.yml of v0.1.1 and earlier: read once, to move the admins into the database */
     adminsFile: env('ADMINS_FILE', '/config/admins.yml'),
+    /** The first admin: while there are no admins, the verified account with this address becomes admin */
+    adminEmail: env('ADMIN_EMAIL', devMode ? 'admin@example.org' : '').toLowerCase(),
     caddyFile: env('CADDY_FILE', '/caddy/Caddyfile'),
     databaseFile: env('DATABASE_FILE', '/data/portal.db'),
     /** A daily copy of the database (empty: none) */

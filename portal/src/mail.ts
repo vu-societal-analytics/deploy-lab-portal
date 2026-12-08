@@ -1,5 +1,6 @@
 // Email (optional, with SMTP settings in .env): notifications to the lab admins about membership requests
-// (at most one per hour, and a daily reminder while requests are pending), invitations, and a welcome to new members.
+// (at most one per hour, and a daily reminder while requests are pending), invitations, a welcome to new members,
+// and to all admins when an admin is added or removed.
 import nodemailer from 'nodemailer';
 import type { Config } from './config.js';
 import type { Db } from './db.js';
@@ -9,7 +10,7 @@ const HOUR = 3600;
 export class Mail {
   private transport: ReturnType<typeof nodemailer.createTransport> | null;
 
-  /** adminEmails: the current addresses of the lab admins (known once they signed in) */
+  /** adminEmails: the addresses of the admins who get the request emails (known once they signed in) */
   constructor(private cfg: Config, private db: Db, private adminEmails: () => string[]) {
     this.transport = cfg.smtp
       ? nodemailer.createTransport({
@@ -87,13 +88,28 @@ export class Mail {
     );
   }
 
+  /** An admin was added or removed: every admin hears of it (so a taken-over account can't quietly add one) */
+  async adminChanged(allAdmins: string[], text: string) {
+    await this.send(allAdmins, `Lab admins changed`, `${text}\n\nThe admins of the ${this.cfg.labName}: ${this.cfg.portalUrl}/admin/admins\n`);
+  }
+
+  async adminInvitation(email: string) {
+    await this.send(
+      [email],
+      `Invitation to be an admin of the ${this.cfg.labName}`,
+      `Hello,\n\nYou're invited to be an admin of the ${this.cfg.labName}: you'll approve membership requests and invite ` +
+        `people. Sign in on ${this.cfg.portalUrl} with this email address (${email}); if you have no account yet, create ` +
+        `one there with this address. You're an admin from your first sign-in, once the address is verified.\n`,
+    );
+  }
+
   async welcome(email: string, name: string) {
     await this.send(
       [email],
       `Welcome to the ${this.cfg.labName}`,
       `Hello ${name},\n\nYou're now a member of the ${this.cfg.labName}. The lab's services are listed on ${this.cfg.portalUrl}\n` +
         (this.cfg.accountUrl
-          ? `\nPlease protect your account with a second factor (an authenticator app or a passkey), in your account settings: ${this.cfg.accountUrl}\n`
+          ? `\nPlease protect your account with a second factor (an authenticator app or a passkey), under Sign-in & security: ${this.cfg.accountUrl}\n`
           : ''),
     );
   }

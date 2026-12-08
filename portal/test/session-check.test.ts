@@ -33,7 +33,7 @@ function setup(vars: Record<string, string> = {}) {
     revoke: async (rt: string) => void calls.revoke.push(rt),
     endSessionUrl: () => `${ISS}/logout`,
   } as unknown as Oidc;
-  const settings = new Settings(cfg.servicesFile, cfg.adminsFile, cfg.labDomain);
+  const settings = new Settings(cfg.servicesFile, cfg.labDomain);
   const app = createApp({ cfg, db, settings, oidc, issuer: ISS, mail: new Mail(cfg, db, () => []) });
   const t = Math.floor(Date.now() / 1000);
   /** A signed-in session, last checked `checkedAgo` seconds ago; returns its cookie */

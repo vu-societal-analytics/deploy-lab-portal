@@ -16,6 +16,7 @@ import type { Mail } from './mail.js';
 import { decide, isLabMember, safeReturnUrl, sessionValid, stepUpValid, type Membership, type Person } from './authz.js';
 import * as V from './views.js';
 import { MAX_INVITEES, parseInviteeList } from './batch.js';
+import { isFirstAdmin } from './admins.js';
 
 const SESSION_COOKIE = 'lab_session';
 const LOGIN_COOKIE = 'lab_login';
@@ -36,7 +37,7 @@ export type Deps = { cfg: Config; db: Db; settings: Settings; oidc?: Oidc; issue
 export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
   const app = new Hono();
   const membership: Membership = {
-    isAdmin: (p) => p.iss === issuer && settings.isAdmin(p.sub),
+    isAdmin: (p) => p.iss === issuer && db.isAdmin(p),
     isMember: (p) => db.isMember(p),
   };
   const rules = { insecureDisable2fa: cfg.insecureDisable2fa };
@@ -68,7 +69,7 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
           if (who && who.sub === row.sub && who.email) {
             const id = { iss: row.iss, sub: row.sub };
             db.updateUser(id, who.email, who.emailVerified, who.name);
-            joinByInvitation(id, who.email, who.emailVerified);
+            joinByInvitations(id, who.email, who.emailVerified);
           }
           return true;
         })
@@ -114,14 +115,14 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
   const isMember = (s: SessionRow) => isLabMember(person(s), membership);
   /** Requests and invitations need an address the provider verified (otherwise anyone could claim one) */
   const verified = (s: { email_verified: number }) => !!s.email_verified || cfg.insecureDisableEmailVerification;
-  /** How an admin appears in the log: the name from admins.yml */
-  const adminName = (s: SessionRow) => settings.admins.find((a) => a.sub === s.sub)?.name ?? s.email;
+  /** How an admin appears in the log and in emails: their name, or else their email address */
+  const adminName = (s: SessionRow) => db.getUser(idOf(s))?.name || s.email;
   const ctx = (s?: SessionRow | null): V.Ctx => ({
     labName: cfg.labName,
     accountUrl: cfg.accountUrl,
     registrationOpen: cfg.registrationOpen,
     email: s?.email,
-    accountId: s?.sub,
+    name: s ? (db.getUser(idOf(s))?.name ?? undefined) : undefined,
     isAdmin: s ? isAdmin(s) : false,
   });
   /** Admin changes: a 2FA login of at most AUTH_STEP_UP_MAX_AGE ago, and at most AUTH_STEP_UP_IDLE since the
@@ -129,6 +130,27 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
   const recentStepUp = (s: SessionRow) =>
     stepUpValid(s, now(), { idle: cfg.stepUpIdle, max: cfg.stepUpMaxAge }, cfg.insecureDisable2fa);
   const loginUrl = (rd: string, stepUp = false) => portal(`/login?rd=${encodeURIComponent(rd)}${stepUp ? '&step_up=1' : ''}`);
+
+  /** At sign-in and at a session check (a changed address): invitations to the verified address (as member, as
+   *  admin), and ADMIN_EMAIL while there are no admins */
+  function joinByInvitations(id: Id, email: string, emailVerified: boolean) {
+    joinByInvitation(id, email, emailVerified);
+    const ok = emailVerified || cfg.insecureDisableEmailVerification;
+    const adminInvitation = ok ? db.getAdminInvitation(email) : undefined;
+    const by = adminInvitation?.added_by ?? (isFirstAdmin(db, cfg.adminEmail, email, ok) ? 'ADMIN_EMAIL' : undefined);
+    if (by && !db.isAdmin(id)) {
+      db.transaction(() => {
+        db.addAdmin(id, by);
+        db.removeAdminInvitation(email);
+        db.log(by, by === 'ADMIN_EMAIL' ? 'made first admin' : 'invited as admin, joined', email);
+      });
+      void mail.adminChanged(allAdminEmails(), `${email} is now an admin of the ${cfg.labName} (added by ${by}).`);
+    } else if (adminInvitation) db.removeAdminInvitation(email);
+    // Admins are members too (an admin from admins.yml who signs in for the first time)
+    if (db.isAdmin(id) && !db.isMember(id)) db.addMember(id, 'admin');
+  }
+  /** All admins' addresses (for changes to the admins: everyone hears of them, also those without request emails) */
+  const allAdminEmails = () => db.admins().flatMap((a) => (a.email ? [a.email] : []));
 
   /** At sign-in: someone invited by email becomes a member when the provider verified that address. */
   function joinByInvitation(id: Id, email: string, emailVerified: boolean) {
@@ -155,9 +177,9 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
     c.header('Cache-Control', 'public, max-age=3600');
   });
   // Pages: no framing, no inline scripts, same-origin forms only
-  for (const path of ['/', '/login', '/callback', '/logout', '/signed-out', '/access', '/mfa', '/request', '/admin', '/admin/*'])
+  for (const path of ['/', '/login', '/callback', '/logout', '/signed-out', '/access', '/mfa', '/request', '/profile', '/unavailable', '/admin', '/admin/*'])
     app.use(path, secureHeaders({ contentSecurityPolicy: { defaultSrc: ["'self'"], formAction: cfg.oidcHost ? ["'self'", new URL(cfg.oidcHost).origin] : ["'self'"], frameAncestors: ["'none'"] } }));
-  for (const path of ['/login', '/logout', '/request', '/admin/*']) app.use(path, csrf({ origin: cfg.portalUrl }));
+  for (const path of ['/login', '/logout', '/request', '/profile', '/admin/*']) app.use(path, csrf({ origin: cfg.portalUrl }));
 
   app.get('/health', (c) => c.text('ok'));
 
@@ -257,7 +279,7 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
   ) {
     const id = { iss: result.iss, sub: result.sub };
     db.upsertUser(id, result.email, result.emailVerified, result.name);
-    joinByInvitation(id, result.email, result.emailVerified);
+    joinByInvitations(id, result.email, result.emailVerified);
     // A new session (a new cookie value) at every login
     const old = getCookie(c, SESSION_COOKIE);
     const oldRow = old ? db.getSession(hash(old)) : undefined;
@@ -331,6 +353,7 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
 
   const notMember = (s: SessionRow, serviceName?: string) => {
     const last = db.lastRequestOf(idOf(s));
+    const user = db.getUser(idOf(s));
     return (
       <V.NotMember
         ctx={ctx(s)}
@@ -338,7 +361,9 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
         pending={last?.status === 'pending' ? last : undefined}
         rejected={last?.status === 'rejected' && now() - (last.decided_at ?? 0) < REQUEST_AGAIN_AFTER ? last : undefined}
         serviceName={serviceName}
-        name={db.getUser(idOf(s))?.name ?? ''}
+        name={user?.name ?? ''}
+        institution={user?.institution ?? ''}
+        department={user?.department ?? ''}
         links={forEveryone()}
       />
     );
@@ -387,6 +412,7 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
     if (!name) return c.redirect('/', 302);
     db.transaction(() => {
       db.setUserName(id, name, true);
+      db.setProfile(id, { institution: profileField(body.institution), department: profileField(body.department) });
       db.addRequest(id, name, message);
       db.log(s.email, 'requested membership', s.email);
     });
@@ -401,15 +427,17 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
     if (!isAdmin(s)) return c.html(<V.Message ctx={ctx(s)} title="No access"><p>The admin page is only for lab admins.</p></V.Message>, 403);
     return s;
   }
-  async function adminChange(c: Context): Promise<SessionRow | Response> {
+  /** An admin change: needs a recent login with a second factor (else: sign in again, then back to the tab) */
+  async function adminChange(c: Context, back: string): Promise<SessionRow | Response> {
     const s = await admin(c);
     if (s instanceof Response) return s;
-    if (!recentStepUp(s)) return c.redirect(loginUrl(portal('/admin'), true), 302);
+    if (!recentStepUp(s)) return c.redirect(loginUrl(portal(back), true), 302);
     db.touchStepUp(s.id);
     return s;
   }
-  const done = (c: Context, note: V.AdminNote, email = '') =>
-    c.redirect(`/admin?note=${note}${email ? `&email=${encodeURIComponent(email)}` : ''}`, 302);
+  /** After a change: back to its tab, with a note */
+  const done = (c: Context, tab: string, note?: V.AdminNote, email = '') =>
+    c.redirect(`${tab}${note ? `?note=${note}${email ? `&email=${encodeURIComponent(email)}` : ''}` : ''}`, 302);
 
   /** The summary of a batch invitation, from the redirect after it */
   const batchResult = (c: Context): V.BatchResult | undefined => {
@@ -419,24 +447,58 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
     return { invited, added, already, invalid, invalidLines: lines };
   };
 
+  /** What every admin tab shows */
+  const frame = (c: Context, s: SessionRow, tab: V.AdminTab, back: string): V.AdminFrame => {
+    const note = c.req.query('note') as V.AdminNote;
+    return {
+      ctx: ctx(s),
+      tab,
+      pendingRequests: db.pendingRequests().length,
+      mailEnabled: mail.enabled,
+      recent: recentStepUp(s),
+      stepUpUrl: loginUrl(portal(back), true),
+      note: V.ADMIN_NOTES.includes(note) ? note : undefined,
+      noteEmail: c.req.query('email'),
+      batch: batchResult(c),
+    };
+  };
+  const pageOf = (c: Context) => Number(c.req.query('page')) || 1;
+
   app.get('/admin', async (c) => {
     const s = await admin(c);
     if (s instanceof Response) return s;
-    const admins = settings.admins.map((a) => ({ ...a, email: db.getUser({ iss: issuer, sub: a.sub })?.email }));
-    const note = V.ADMIN_NOTES.includes(c.req.query('note') as V.AdminNote) ? (c.req.query('note') as V.AdminNote) : undefined;
+    return c.html(<V.AdminRequests frame={frame(c, s, 'requests', '/admin')} requests={db.pendingRequests()} />);
+  });
+  app.get('/admin/invite', async (c) => {
+    const s = await admin(c);
+    if (s instanceof Response) return s;
+    return c.html(<V.AdminInvite frame={frame(c, s, 'invite', '/admin/invite')} invitations={db.invitations()} />);
+  });
+  app.get('/admin/members', async (c) => {
+    const s = await admin(c);
+    if (s instanceof Response) return s;
+    const q = (c.req.query('q') ?? '').trim().slice(0, 200);
     return c.html(
-      <V.Admin ctx={ctx(s)} requests={db.pendingRequests()} invitations={db.invitations()} members={db.members()} admins={admins}
-        log={db.recentLog()} mailEnabled={mail.enabled} recent={recentStepUp(s)} stepUpUrl={loginUrl(portal('/admin'), true)}
-        note={note} noteEmail={c.req.query('email')} batch={batchResult(c)} />,
+      <V.AdminMembers frame={frame(c, s, 'members', '/admin/members')} members={db.members(q, pageOf(c))} q={q} isAdmin={(m) => db.isAdmin(m)} />,
     );
+  });
+  app.get('/admin/admins', async (c) => {
+    const s = await admin(c);
+    if (s instanceof Response) return s;
+    return c.html(<V.AdminAdmins frame={frame(c, s, 'admins', '/admin/admins')} admins={db.admins()} invitations={db.adminInvitations()} />);
+  });
+  app.get('/admin/log', async (c) => {
+    const s = await admin(c);
+    if (s instanceof Response) return s;
+    return c.html(<V.AdminLog frame={frame(c, s, 'log', '/admin/log')} log={db.logPage(pageOf(c))} />);
   });
 
   app.post('/admin/requests/:id/:decision', async (c) => {
-    const s = await adminChange(c);
+    const s = await adminChange(c, '/admin');
     if (s instanceof Response) return s;
     const request = db.getRequest(Number(c.req.param('id')));
     const decision = c.req.param('decision');
-    if (!request || request.status !== 'pending' || !['approve', 'reject'].includes(decision)) return c.redirect('/admin', 302);
+    if (!request || request.status !== 'pending' || !['approve', 'reject'].includes(decision)) return done(c, '/admin');
     const by = adminName(s);
     if (decision === 'approve') {
       db.transaction(() => {
@@ -449,7 +511,7 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
       db.decideRequest(request.id, 'rejected', by);
       db.log(by, 'rejected', request.email);
     }
-    return c.redirect('/admin', 302);
+    return done(c, '/admin');
   });
 
   /** Invites one person by email address: someone who already signed in with that verified address becomes a
@@ -474,22 +536,22 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
   }
 
   app.post('/admin/invitations', async (c) => {
-    const s = await adminChange(c);
+    const s = await adminChange(c, '/admin/invite');
     if (s instanceof Response) return s;
     const body = await c.req.parseBody();
     const email = String(body.email ?? '').trim().toLowerCase();
     const name = String(body.name ?? '').trim().slice(0, 200);
-    if (!EMAIL.test(email) || !name) return done(c, 'invalid');
-    return done(c, await invite(email, name, adminName(s), true), email);
+    if (!EMAIL.test(email) || !name) return done(c, '/admin/invite', 'invalid');
+    return done(c, '/admin/invite', await invite(email, name, adminName(s), true), email);
   });
 
   // Many at once: a pasted list, one per line ("email" or "email, name"); emails to them only when asked
   app.post('/admin/invitations/batch', async (c) => {
-    const s = await adminChange(c);
+    const s = await adminChange(c, '/admin/invite');
     if (s instanceof Response) return s;
     const body = await c.req.parseBody();
     const { invitees, invalid } = parseInviteeList(String(body.list ?? ''));
-    if (invitees.length > MAX_INVITEES) return done(c, 'invalid');
+    if (invitees.length > MAX_INVITEES) return done(c, '/admin/invite', 'invalid');
     const sendEmail = body.send_email === 'on';
     const by = adminName(s);
     const counts = { invited: 0, added: 0, 'already-member': 0 };
@@ -499,28 +561,115 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
       counts: [counts.invited, counts.added, counts['already-member'], invalid.length].join(','),
       invalid: invalid.slice(0, 10).join('\n'),
     });
-    return c.redirect(`/admin?${q}`, 302);
+    return c.redirect(`/admin/invite?${q}`, 302);
   });
 
   app.post('/admin/invitations/remove', async (c) => {
-    const s = await adminChange(c);
+    const s = await adminChange(c, '/admin/invite');
     if (s instanceof Response) return s;
     const email = String((await c.req.parseBody()).email ?? '').trim().toLowerCase();
     if (db.removeInvitation(email)) db.log(adminName(s), 'withdrew invitation', email);
-    return c.redirect('/admin', 302);
+    return done(c, '/admin/invite');
   });
 
   app.post('/admin/members/remove', async (c) => {
-    const s = await adminChange(c);
+    const s = await adminChange(c, '/admin/members');
     if (s instanceof Response) return s;
     const body = await c.req.parseBody();
     const id = { iss: String(body.iss ?? ''), sub: String(body.sub ?? '') };
     const user = db.getUser(id);
+    if (user && db.isAdmin(id)) return done(c, '/admin/members', 'is-admin', user.email);
     if (user && db.removeMember(id)) {
       revoke(db.deleteSessionsOf(id)); // takes effect immediately
       db.log(adminName(s), 'removed', user.email);
     }
-    return c.redirect('/admin', 302);
+    return done(c, '/admin/members');
+  });
+
+  // ---- The admins: by email address (at once, or an invitation until their first sign-in); every change is
+  //      emailed to all admins, so a taken-over account can't quietly add one
+  app.post('/admin/admins/invite', async (c) => {
+    const s = await adminChange(c, '/admin/admins');
+    if (s instanceof Response) return s;
+    const email = String((await c.req.parseBody()).email ?? '').trim().toLowerCase();
+    if (!EMAIL.test(email)) return done(c, '/admin/admins');
+    const by = adminName(s);
+    const user = db.userByVerifiedEmail(email);
+    if (user && db.isAdmin(idOf(user))) return done(c, '/admin/admins', 'already-admin', email);
+    if (user) {
+      db.transaction(() => {
+        db.addAdmin(idOf(user), by);
+        db.settleRequestsOf(idOf(user), by);
+        db.log(by, 'made admin', email);
+      });
+      await mail.adminChanged(allAdminEmails(), `${by} made ${email} an admin of the ${cfg.labName}.`);
+      return done(c, '/admin/admins', 'admin-added', email);
+    }
+    db.addAdminInvitation(email, by);
+    db.log(by, 'invited as admin', email);
+    await mail.adminInvitation(email);
+    await mail.adminChanged(allAdminEmails(), `${by} invited ${email} as an admin of the ${cfg.labName} (an admin from their first sign-in).`);
+    return done(c, '/admin/admins', 'admin-invited', email);
+  });
+
+  app.post('/admin/admins/invitations/remove', async (c) => {
+    const s = await adminChange(c, '/admin/admins');
+    if (s instanceof Response) return s;
+    const email = String((await c.req.parseBody()).email ?? '').trim().toLowerCase();
+    if (db.removeAdminInvitation(email)) db.log(adminName(s), 'withdrew admin invitation', email);
+    return done(c, '/admin/admins');
+  });
+
+  app.post('/admin/admins/remove', async (c) => {
+    const s = await adminChange(c, '/admin/admins');
+    if (s instanceof Response) return s;
+    const body = await c.req.parseBody();
+    const id = { iss: String(body.iss ?? ''), sub: String(body.sub ?? '') };
+    const admins = db.admins();
+    const target = admins.find((a) => a.iss === id.iss && a.sub === id.sub);
+    if (!target) return done(c, '/admin/admins');
+    if (admins.length === 1) return done(c, '/admin/admins', 'last-admin');
+    if (target.notify && admins.filter((a) => a.notify).length === 1) return done(c, '/admin/admins', 'last-notify');
+    const who = target.email ?? target.name ?? target.sub;
+    const before = allAdminEmails();
+    db.transaction(() => {
+      db.removeAdmin(id);
+      db.log(adminName(s), 'removed as admin', who);
+    });
+    await mail.adminChanged(before, `${adminName(s)} removed ${who} as an admin of the ${cfg.labName} (they stay a member).`);
+    return done(c, '/admin/admins');
+  });
+
+  app.post('/admin/admins/notify', async (c) => {
+    const s = await adminChange(c, '/admin/admins');
+    if (s instanceof Response) return s;
+    const body = await c.req.parseBody();
+    const id = { iss: String(body.iss ?? ''), sub: String(body.sub ?? '') };
+    const on = body.notify === '1';
+    const admins = db.admins();
+    const target = admins.find((a) => a.iss === id.iss && a.sub === id.sub);
+    if (!target) return done(c, '/admin/admins');
+    if (!on && target.notify && admins.filter((a) => a.notify).length === 1) return done(c, '/admin/admins', 'last-notify');
+    db.setAdminNotify(id, on);
+    db.log(adminName(s), on ? 'request emails on for' : 'request emails off for', target.email ?? target.sub);
+    return done(c, '/admin/admins');
+  });
+
+  // ---- The user's own profile: institution and department (optional, for the admins)
+  const profileField = (v: unknown) => String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, 200);
+  app.get('/profile', async (c) => {
+    const s = await session(c);
+    if (!s) return c.redirect(loginUrl(portal('/profile')), 302);
+    const user = db.getUser(idOf(s));
+    if (!user) return c.redirect('/', 302);
+    return c.html(<V.ProfilePage ctx={ctx(s)} user={user} saved={c.req.query('saved') === '1'} />);
+  });
+  app.post('/profile', async (c) => {
+    const s = await session(c);
+    if (!s) return c.redirect(loginUrl(portal('/profile')), 302);
+    const body = await c.req.parseBody();
+    db.setProfile(idOf(s), { institution: profileField(body.institution), department: profileField(body.department) });
+    return c.redirect('/profile?saved=1', 302);
   });
 
   app.notFound((c) => c.html(<V.Message ctx={ctx()} title="Not found"><p><a href="/">To the lab services</a>.</p></V.Message>, 404));

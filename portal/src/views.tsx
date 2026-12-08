@@ -2,16 +2,15 @@
 // The portal's pages: plain HTML and one stylesheet, in the look of the lab's login pages.
 import type { Child } from 'hono/jsx';
 import type { Link, Service } from './settings.js';
-import type { Admin as AdminEntry } from './settings.js';
-import type { InvitationRow, LogRow, MemberRow, RequestRow } from './db.js';
+import type { AdminInvitationRow, AdminRow, InvitationRow, LogRow, MemberRow, Page, RequestRow, UserRow } from './db.js';
 
 export type Ctx = {
   labName: string;
   accountUrl: string;
   registrationOpen: boolean;
   email?: string;
-  /** The account ID (sub): shown so admins can be listed in admins.yml */
-  accountId?: string;
+  /** The name from the provider, for the user menu */
+  name?: string;
   isAdmin?: boolean;
 };
 
@@ -39,21 +38,23 @@ export function Layout(props: { ctx: Ctx; title: string; children: Child }) {
           </a>
           {ctx.email && (
             <nav>
-              <span class="who">{ctx.email}</span>
               {ctx.isAdmin && <a href="/admin">Admin</a>}
-              {ctx.accountUrl && <a href={ctx.accountUrl}>Account settings</a>}
-              <form method="post" action="/logout">
-                <button class="link">Sign out</button>
-              </form>
+              {/* The user menu: a <details>, so it works without JavaScript (the portal's CSP allows none) */}
+              <details class="usermenu">
+                <summary>{ctx.name || ctx.email}</summary>
+                <div class="menu">
+                  <span class="muted">{ctx.email}</span>
+                  <a href="/profile">Profile</a>
+                  {ctx.accountUrl && <a href={ctx.accountUrl}>Sign-in &amp; security</a>}
+                  <form method="post" action="/logout">
+                    <button class="link">Sign out</button>
+                  </form>
+                </div>
+              </details>
             </nav>
           )}
         </header>
         <main>{props.children}</main>
-        {ctx.accountId && (
-          <footer class="muted">
-            Account ID: <code>{ctx.accountId}</code>
-          </footer>
-        )}
       </body>
     </html>
   );
@@ -137,8 +138,8 @@ export function Home(props: { ctx: Ctx; services: Service[]; links: Link[]; hasM
     <Layout ctx={props.ctx} title="Lab services">
       {!props.hasMfa && props.ctx.accountUrl && (
         <div class="banner">
-          <strong>Protect your account with a second factor.</strong> Add an authenticator app or a passkey in your{' '}
-          <a href={props.ctx.accountUrl}>account settings</a>. Some services require it.
+          <strong>Protect your account with a second factor.</strong> Add an authenticator app or a passkey under{' '}
+          <a href={props.ctx.accountUrl}>Sign-in &amp; security</a>. Some services require it.
         </div>
       )}
       <h1>Lab services</h1>
@@ -155,7 +156,10 @@ export function NotMember(props: {
   pending?: RequestRow;
   rejected?: RequestRow;
   serviceName?: string;
+  /** What is known already (from the provider, an earlier request, or the profile), to fill in the request form */
   name: string;
+  institution: string;
+  department: string;
   /** The links shown to everyone (show: everyone) */
   links: Link[];
 }) {
@@ -174,7 +178,7 @@ export function NotMember(props: {
         ) : !props.verified ? (
           <p>
             You're signed in, but not a lab member. To request membership, first verify your email address
-            {props.ctx.accountUrl ? <> in your <a href={props.ctx.accountUrl}>account settings</a></> : ' with your login provider'}, then sign
+            {props.ctx.accountUrl ? <> under <a href={props.ctx.accountUrl}>Sign-in &amp; security</a></> : ' with your login provider'}, then sign
             out and in again.
           </p>
         ) : (
@@ -184,6 +188,18 @@ export function NotMember(props: {
               <label>
                 Your name
                 <input name="name" required maxlength={200} value={props.name} />
+              </label>
+              <label>
+                <span>
+              Institution <span class="muted">(optional)</span>
+            </span>
+                <input name="institution" maxlength={200} value={props.institution} />
+              </label>
+              <label>
+                <span>
+              Department <span class="muted">(optional)</span>
+            </span>
+                <input name="department" maxlength={200} value={props.department} />
               </label>
               <label>
                 Who are you, and what do you need? (e.g. your project or supervisor)
@@ -257,7 +273,7 @@ export function NeedsMfa(props: { ctx: Ctx; serviceName: string; retryUrl: strin
       <p>{props.serviceName} requires a login with a second factor (an authenticator app or a passkey).</p>
       {props.afterRetry ? (
         <p>
-          Your account has no second factor yet. Add one in your <a href={props.ctx.accountUrl}>account settings</a>,
+          Your account has no second factor yet. Add one under <a href={props.ctx.accountUrl}>Sign-in &amp; security</a>,
           then <a href={props.retryUrl}>sign in again</a>.
         </p>
       ) : (
@@ -271,7 +287,19 @@ export function NeedsMfa(props: { ctx: Ctx; serviceName: string; retryUrl: strin
   );
 }
 
-export const ADMIN_NOTES = ['invited', 'added', 'already-member', 'invalid', 'batch'] as const;
+export const ADMIN_NOTES = [
+  'invited',
+  'added',
+  'already-member',
+  'invalid',
+  'batch',
+  'is-admin',
+  'admin-added',
+  'admin-invited',
+  'already-admin',
+  'last-admin',
+  'last-notify',
+] as const;
 export type AdminNote = (typeof ADMIN_NOTES)[number];
 
 /** The result of a batch invitation */
@@ -284,28 +312,52 @@ function noteText(note: AdminNote, email = ''): string {
     'already-member': `${email} is already a member.`,
     invalid: 'Give an email address and a name (a list: at most 1000 lines).',
     batch: '',
+    'is-admin': `${email} is an admin: remove them as admin first (Admins).`,
+    'admin-added': `${email} is now an admin. All admins got an email about it.`,
+    'admin-invited': `Invitation sent to ${email}: they become an admin at their first sign-in with that address.`,
+    'already-admin': `${email} is already an admin.`,
+    'last-admin': 'The last admin can\'t be removed.',
+    'last-notify': 'At least one admin gets the request emails, or requests would go unnoticed.',
   }[note];
 }
 
-export function Admin(props: {
+export type AdminTab = 'requests' | 'invite' | 'members' | 'admins' | 'log';
+
+/** What every admin tab shows: the tabs, whether changes are possible now, and the note of the last change */
+export type AdminFrame = {
   ctx: Ctx;
-  requests: RequestRow[];
-  invitations: InvitationRow[];
-  members: MemberRow[];
-  admins: (AdminEntry & { email?: string })[];
-  log: LogRow[];
+  tab: AdminTab;
+  pendingRequests: number;
   mailEnabled: boolean;
+  /** A recent login with a second factor: changes are possible */
   recent: boolean;
   stepUpUrl: string;
   note?: AdminNote;
   noteEmail?: string;
   batch?: BatchResult;
-}) {
-  const off = !props.recent;
+};
+
+const TABS: [AdminTab, string, string][] = [
+  ['requests', 'Requests', '/admin'],
+  ['invite', 'Invite', '/admin/invite'],
+  ['members', 'Members', '/admin/members'],
+  ['admins', 'Admins', '/admin/admins'],
+  ['log', 'Log', '/admin/log'],
+];
+
+function AdminLayout(props: AdminFrame & { children: Child }) {
   return (
     <Layout ctx={props.ctx} title="Admin">
-      <h1>Lab membership</h1>
-      {off && (
+      <h1>Lab admin</h1>
+      <nav class="tabs">
+        {TABS.map(([tab, label, href]) => (
+          <a href={href} class={tab === props.tab ? 'active' : undefined} aria-current={tab === props.tab ? 'page' : undefined}>
+            {label}
+            {tab === 'requests' && props.pendingRequests > 0 && <span class="count">{props.pendingRequests}</span>}
+          </a>
+        ))}
+      </nav>
+      {!props.recent && (
         <div class="banner">
           Changes need a recent login with a second factor. <a href={props.stepUpUrl}>Sign in again</a> first.
         </div>
@@ -327,8 +379,33 @@ export function Admin(props: {
         </div>
       )}
       {!props.mailEnabled && <p class="muted">Email is not set up: new requests only show here, and invitations are not sent.</p>}
+      {props.children}
+    </Layout>
+  );
+}
 
-      <h2>Requests</h2>
+/** Previous and next page; base is the address without the page (it may have a search) */
+function Pager(props: { page: Page<unknown>; base: string }) {
+  if (props.page.pages <= 1) return <></>;
+  const url = (p: number) => `${props.base}${props.base.includes('?') ? '&' : '?'}page=${p}`;
+  return (
+    <nav class="pager">
+      {props.page.page > 1 ? <a href={url(props.page.page - 1)}>← Previous</a> : <span />}
+      <span class="muted">
+        Page {props.page.page} of {props.page.pages} ({props.page.total})
+      </span>
+      {props.page.page < props.page.pages ? <a href={url(props.page.page + 1)}>Next →</a> : <span />}
+    </nav>
+  );
+}
+
+/** Institution and department, when given */
+const affiliation = (u: { institution: string | null; department: string | null }) => [u.department, u.institution].filter(Boolean).join(', ');
+
+export function AdminRequests(props: { frame: AdminFrame; requests: RequestRow[] }) {
+  const off = !props.frame.recent;
+  return (
+    <AdminLayout {...props.frame}>
       {props.requests.length === 0 && <p class="muted">No pending requests.</p>}
       <table>
         {props.requests.map((r) => (
@@ -337,6 +414,12 @@ export function Admin(props: {
               <strong>{r.name}</strong>
               <br />
               {r.email}
+              {affiliation(r) && (
+                <>
+                  <br />
+                  {affiliation(r)}
+                </>
+              )}
               <br />
               <span class="muted">{date(r.created_at)}</span>
             </td>
@@ -354,8 +437,14 @@ export function Admin(props: {
           </tr>
         ))}
       </table>
+    </AdminLayout>
+  );
+}
 
-      <h2>Invite</h2>
+export function AdminInvite(props: { frame: AdminFrame; invitations: InvitationRow[] }) {
+  const off = !props.frame.recent;
+  return (
+    <AdminLayout {...props.frame}>
       <p class="muted">
         Someone who signs in with this address (verified) becomes a member. They get an email; if they have no account yet,
         they create one with this address.
@@ -379,20 +468,154 @@ export function Admin(props: {
           <button disabled={off}>Invite</button>
         </form>
       </details>
+      <h2>Not signed in yet</h2>
+      {props.invitations.length === 0 && <p class="muted">No open invitations.</p>}
+      <table>
+        {props.invitations.map((i) => (
+          <tr>
+            <td>
+              <strong>{i.name}</strong>
+              <br />
+              {i.email}
+            </td>
+            <td class="muted">
+              Invited by {i.added_by}, {date(i.added_at)}
+            </td>
+            <td class="actions">
+              <form method="post" action="/admin/invitations/remove">
+                <input type="hidden" name="email" value={i.email} />
+                <button class="secondary" disabled={off}>
+                  Withdraw
+                </button>
+              </form>
+            </td>
+          </tr>
+        ))}
+      </table>
+    </AdminLayout>
+  );
+}
+
+export function AdminMembers(props: { frame: AdminFrame; members: Page<MemberRow>; q: string; isAdmin: (m: MemberRow) => boolean }) {
+  const off = !props.frame.recent;
+  return (
+    <AdminLayout {...props.frame}>
+      <form method="get" action="/admin/members" class="inline search">
+        <input name="q" type="search" value={props.q} placeholder="Search by name, email address, institution or department" />
+        <button class="secondary">Search</button>
+      </form>
+      {props.members.total === 0 && <p class="muted">{props.q ? 'Nobody found.' : 'No members yet.'}</p>}
+      <table>
+        {props.members.rows.map((m) => (
+          <tr>
+            <td>
+              <strong>{m.name ?? m.email}</strong>
+              {props.isAdmin(m) && <span class="tag">admin</span>}
+              {m.name && (
+                <>
+                  <br />
+                  {m.email}
+                </>
+              )}
+              {affiliation(m) && (
+                <>
+                  <br />
+                  {affiliation(m)}
+                </>
+              )}
+            </td>
+            <td class="muted">
+              Added by {m.added_by}, {date(m.added_at)}
+              <br />
+              Last sign-in {date(m.last_login)}
+            </td>
+            <td class="actions">
+              {!props.isAdmin(m) && (
+                <form method="post" action="/admin/members/remove">
+                  <input type="hidden" name="iss" value={m.iss} />
+                  <input type="hidden" name="sub" value={m.sub} />
+                  <button class="secondary" disabled={off}>
+                    Remove
+                  </button>
+                </form>
+              )}
+            </td>
+          </tr>
+        ))}
+      </table>
+      <Pager page={props.members} base={props.q ? `/admin/members?q=${encodeURIComponent(props.q)}` : '/admin/members'} />
+    </AdminLayout>
+  );
+}
+
+export function AdminAdmins(props: { frame: AdminFrame; admins: AdminRow[]; invitations: AdminInvitationRow[] }) {
+  const off = !props.frame.recent;
+  return (
+    <AdminLayout {...props.frame}>
+      <p class="muted">
+        Admins approve membership requests, invite and remove members, and manage the admins. Every change to the admins is
+        emailed to all admins. "Request emails": who gets an email about new membership requests.
+      </p>
+      <table>
+        {props.admins.map((a) => (
+          <tr>
+            <td>
+              <strong>{a.name ?? a.email ?? a.sub}</strong>
+              {a.name && a.email && (
+                <>
+                  <br />
+                  {a.email}
+                </>
+              )}
+              {!a.email && (
+                <>
+                  <br />
+                  <span class="muted">not signed in yet</span>
+                </>
+              )}
+            </td>
+            <td class="muted">
+              Added by {a.added_by}, {date(a.added_at)}
+            </td>
+            <td class="actions">
+              <form method="post" action="/admin/admins/notify">
+                <input type="hidden" name="iss" value={a.iss} />
+                <input type="hidden" name="sub" value={a.sub} />
+                <input type="hidden" name="notify" value={a.notify ? '0' : '1'} />
+                <button class="secondary" disabled={off} title="Whether this admin gets an email about new membership requests">
+                  Request emails: {a.notify ? 'on' : 'off'}
+                </button>
+              </form>
+              <form method="post" action="/admin/admins/remove">
+                <input type="hidden" name="iss" value={a.iss} />
+                <input type="hidden" name="sub" value={a.sub} />
+                <button class="secondary" disabled={off || props.admins.length === 1}>
+                  Remove
+                </button>
+              </form>
+            </td>
+          </tr>
+        ))}
+      </table>
+      <h2>Add an admin</h2>
+      <p class="muted">
+        By email address: someone who already signed in with it (verified) is an admin at once; otherwise they get an
+        invitation, and are an admin from their first sign-in.
+      </p>
+      <form method="post" action="/admin/admins/invite" class="inline">
+        <input name="email" type="email" placeholder="Email address" required />
+        <button disabled={off}>Add admin</button>
+      </form>
       {props.invitations.length > 0 && (
         <table>
           {props.invitations.map((i) => (
             <tr>
-              <td>
-                <strong>{i.name}</strong>
-                <br />
-                {i.email}
-              </td>
+              <td>{i.email}</td>
               <td class="muted">
-                Invited by {i.added_by}, {date(i.added_at)}; not signed in yet
+                Invited as admin by {i.added_by}, {date(i.added_at)}; not signed in yet
               </td>
               <td class="actions">
-                <form method="post" action="/admin/invitations/remove">
+                <form method="post" action="/admin/admins/invitations/remove">
                   <input type="hidden" name="email" value={i.email} />
                   <button class="secondary" disabled={off}>
                     Withdraw
@@ -403,49 +626,16 @@ export function Admin(props: {
           ))}
         </table>
       )}
+    </AdminLayout>
+  );
+}
 
-      <h2>Members</h2>
-      {props.members.length === 0 && <p class="muted">No members yet.</p>}
-      <table>
-        {props.members.map((m) => (
-          <tr>
-            <td>
-              <strong>{m.name ?? m.email}</strong>
-              <br />
-              {m.email}
-            </td>
-            <td class="muted">
-              Added by {m.added_by}, {date(m.added_at)}
-              <br />
-              Last sign-in {date(m.last_login)}
-            </td>
-            <td class="actions">
-              <form method="post" action="/admin/members/remove">
-                <input type="hidden" name="iss" value={m.iss} />
-                <input type="hidden" name="sub" value={m.sub} />
-                <button class="secondary" disabled={off}>
-                  Remove
-                </button>
-              </form>
-            </td>
-          </tr>
-        ))}
-      </table>
-      <p class="muted">
-        Admins (in admins.yml on the server):{' '}
-        {props.admins.map((a, i) => (
-          <>
-            {i > 0 && ', '}
-            {a.name}
-            {a.email ? ` (${a.email})` : ' (not signed in yet)'}
-          </>
-        ))}
-        .
-      </p>
-
-      <h2>Log</h2>
+export function AdminLog(props: { frame: AdminFrame; log: Page<LogRow> }) {
+  return (
+    <AdminLayout {...props.frame}>
+      {props.log.total === 0 && <p class="muted">Nothing yet.</p>}
       <table class="log">
-        {props.log.map((l) => (
+        {props.log.rows.map((l) => (
           <tr>
             <td class="muted">{date(l.at)}</td>
             <td>{l.actor}</td>
@@ -454,6 +644,51 @@ export function Admin(props: {
           </tr>
         ))}
       </table>
+      <Pager page={props.log} base="/admin/log" />
+    </AdminLayout>
+  );
+}
+
+/** The user's own profile: the name and address from the provider, and what they tell about themselves */
+export function ProfilePage(props: { ctx: Ctx; user: UserRow; saved: boolean }) {
+  const u = props.user;
+  return (
+    <Layout ctx={props.ctx} title="Profile">
+      <section class="card">
+        <h1>Profile</h1>
+        {props.saved && <div class="note">Saved.</div>}
+        <dl class="facts">
+          <dt>Name</dt>
+          <dd>{u.name ?? <span class="muted">none</span>}</dd>
+          <dt>Email address</dt>
+          <dd>{u.email}</dd>
+        </dl>
+        {props.ctx.accountUrl && (
+          <p class="muted">
+            Your name and email address come from your account: change them in{' '}
+            <a href={props.ctx.accountUrl}>Sign-in &amp; security</a>.
+          </p>
+        )}
+        <form method="post" action="/profile" class="stack">
+          <label>
+            <span>
+              Institution <span class="muted">(optional)</span>
+            </span>
+            <input name="institution" maxlength={200} value={u.institution ?? ''} placeholder="e.g. Vrije Universiteit Amsterdam" />
+          </label>
+          <label>
+            <span>
+              Department <span class="muted">(optional)</span>
+            </span>
+            <input name="department" maxlength={200} value={u.department ?? ''} placeholder="e.g. Communication Science" />
+          </label>
+          <p class="muted">Only for the lab admins, so they know who you are.</p>
+          <button>Save</button>
+        </form>
+        <p class="muted">
+          Account ID: <code>{u.sub}</code>
+        </p>
+      </section>
     </Layout>
   );
 }

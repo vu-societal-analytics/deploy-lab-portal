@@ -134,12 +134,11 @@ test('users by issuer and account ID: the email address can change, membership s
   db.addMember(a, 'Admin');
   db.upsertUser(a, 'new@x.org', false);
   assert.equal(db.isMember(a), true);
-  assert.equal(db.members()[0].email, 'new@x.org');
+  assert.equal(db.members().rows[0].email, 'new@x.org');
   assert.equal(db.isMember({ iss: 'https://other.example.org', sub: 'a' }), false, 'another issuer is another person');
   assert.equal(db.userByVerifiedEmail('new@x.org'), undefined, 'not verified');
   db.upsertUser(a, 'new@x.org', true);
   assert.equal(db.userByVerifiedEmail('new@x.org')?.sub, 'a');
-  assert.deepEqual(db.emailsOf(['a', 'unknown'], ISS), ['new@x.org']);
   db.addRequest(a, 'A', 'hi');
   assert.equal(db.pendingRequests()[0].email, 'new@x.org');
   db.settleRequestsOf(a, 'Admin');
@@ -182,7 +181,7 @@ test('session limits: the defaults, and per app', async () => {
   const dir = mkdtempSync(`${tmpdir()}/portal-`);
   writeFileSync(`${dir}/services.yml`, yml);
   writeFileSync(`${dir}/admins.yml`, 'admins:\n  abc: Jane\n');
-  const settings = new Settings(`${dir}/services.yml`, `${dir}/admins.yml`, D);
+  const settings = new Settings(`${dir}/services.yml`, D);
   assert.deepEqual(settings.longestSession(defaults), { idle: 28800, max: 604800 });
 });
 
