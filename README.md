@@ -32,6 +32,7 @@ that says so, instead of a bare error; other clients get a short `503`.
 |-------------------------|--------------------------------------------------------------------------|------------|
 | `config/services.yml`   | the services: address, upstream, who may use them, second factor or not  | admins, over SSH |
 | `config/admins.yml`     | the lab admins, by account ID                                            | admins, over SSH |
+| `config/caddy/*.caddy`  | other sites on this server, outside the lab zone (plain Caddy configuration) | admins, over SSH |
 | `.env`                  | the provider, the client secret, email, session times                    | admins, over SSH |
 | `data/portal.db`        | users, members, invitations, requests, sessions, the log (SQLite)        | the portal |
 
@@ -124,7 +125,7 @@ On the lab server, in `/opt/lab-portal`, as the account that owns the apps (`sal
 2. **Download and fill in the settings** (the version: see the repository's tags):
    ```bash
    sudo mkdir /opt/lab-portal && sudo chown sal:sal /opt/lab-portal && sudo chmod 750 /opt/lab-portal
-   cd /opt/lab-portal && sudo -u sal mkdir config caddy data backups
+   cd /opt/lab-portal && sudo -u sal mkdir -p config/caddy caddy data backups
    V=v0.1.1; R=https://raw.githubusercontent.com/vu-societal-analytics/deploy-lab-portal/$V
    sudo -u sal curl -fsSLO $R/compose.yml
    sudo -u sal curl -fsSL -o .env $R/.env.example && sudo -u sal chmod 600 .env
@@ -153,6 +154,17 @@ On the lab server, in `/opt/lab-portal`, as the account that owns the apps (`sal
 - **Add or change a service**: edit `config/services.yml`. The portal checks the file; when it is
   invalid it keeps the previous settings and logs why (`docker compose logs portal`).
 - **An old address that moved** (e.g. under `lab.`): add it under `redirects:` in `services.yml`.
+- **Another site on this server, outside the lab zone** (e.g. an app at its own address): a file
+  `config/caddy/<name>.caddy` with plain Caddy configuration, which the portal never changes, e.g.
+  ```
+  llm.societal-analytics.nl {
+      reverse_proxy 127.0.0.1:3000
+  }
+  ```
+  Create it with `sudoedit -u sal config/caddy/llm.caddy`, then reload Caddy (it only reloads by itself
+  for `services.yml`): `sudo docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile`. These
+  sites have no lab login. Never an address under `lab.`: such a site would get the lab's login cookie,
+  so those go in `services.yml`.
 - **Admins**: edit `config/admins.yml`.
 - **Update**: download the `compose.yml` of the new version (it names its own image), then
   `sudo docker compose pull && sudo docker compose up -d`. If the portal then refuses to start with

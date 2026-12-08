@@ -242,6 +242,8 @@ setTimeout(() => {
     check('a form post from another site is refused (CSRF)', (await curl(`${PORTAL}/admin/invitations`, ['-X', 'POST', '-H', 'Origin: https://evil.test', '-d', 'email=x@x.org&name=X'])).status === 403);
     const forged = await curl('https://open.lab.test/', ['-H', 'X-Auth-Request-Email: forged@x.org', '-H', 'X-Auth-Request-User: forged']);
     check('forged identity headers are removed (a public service)', forged.status === 200 && JSON.parse(forged.body).email === null && JSON.parse(forged.body).user === null, forged.body);
+    const ownSite = await curl('https://other.test/');
+    check("an admin's own site outside the lab zone (config/caddy/*.caddy)", ownSite.status === 200 && ownSite.body.includes('a site of its own'), `${ownSite.status} ${ownSite.body}`);
     check('a request with an Authorization header still needs the lab login', (await curl('https://notes.lab.test/api/items', ['-H', 'Authorization: Bearer x'])).status === 302);
     check('the authorization endpoint is closed on the portal site', (await curl(`${PORTAL}/auth`)).status === 404);
 

@@ -51,6 +51,7 @@ services:
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile", "--watch"]
     volumes:
       - ./.work/caddy:/etc/caddy:ro
+      - ./.work/config/caddy:/etc/caddy-local:ro
     depends_on:
       portal:
         condition: service_healthy

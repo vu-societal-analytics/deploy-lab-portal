@@ -54,6 +54,8 @@ services:
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile", "--watch"]
     volumes:
       - ./caddy:/etc/caddy:ro
+      # Other sites on this server, outside the lab zone: the admins' own Caddy configuration (see README)
+      - ./config/caddy:/etc/caddy-local:ro
       - caddy-data:/data
       - caddy-config:/config
     depends_on:

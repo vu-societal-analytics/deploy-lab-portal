@@ -1,0 +1,4 @@
+# A site outside the lab zone, written by an admin (the end-to-end test checks it)
+other.test {
+	respond "a site of its own"
+}

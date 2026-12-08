@@ -5,6 +5,9 @@ import type { Redirect, Service } from './settings.js';
 /** Headers the portal sets for the services: always removed from incoming requests, so they can't be forged. */
 export const AUTH_HEADERS = ['X-Auth-Request-Email', 'X-Auth-Request-User'];
 
+/** The admins' own Caddy configuration (config/caddy/ on the server, mounted into Caddy's container) */
+export const LOCAL_SITES = '/etc/caddy-local/*.caddy';
+
 export type CaddyOptions = { labDomain: string; portalUpstream: string; acmeEmail: string; localCerts?: boolean };
 
 function proxy(service: Service, indent: string): string {
@@ -61,6 +64,8 @@ export function renderCaddyfile(services: Service[], o: CaddyOptions, redirects:
   for (const r of redirects) {
     out.push('', `# Moved`, `${r.from} {`, `\tredir ${r.to}{uri} permanent`, `}`);
   }
+  // Sites outside the lab zone, written by the admins themselves (config/caddy/*.caddy, never changed by the portal)
+  out.push('', `# Other sites on this server, outside the lab zone: config/caddy/*.caddy`, `import ${LOCAL_SITES}`);
   return out.join('\n') + '\n';
 }
 
