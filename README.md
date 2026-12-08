@@ -134,7 +134,7 @@ On the lab server, in `/opt/lab-portal`, as the account that owns the apps (`sal
    ```bash
    sudo mkdir /opt/lab-portal && sudo chown sal:sal /opt/lab-portal && sudo chmod 750 /opt/lab-portal
    cd /opt/lab-portal && sudo -u sal mkdir -p config/caddy config/icons caddy data backups
-   V=v0.1.1; R=https://raw.githubusercontent.com/vu-societal-analytics/deploy-lab-portal/$V
+   V=v0.2.0; R=https://raw.githubusercontent.com/vu-societal-analytics/deploy-lab-portal/$V
    sudo -u sal curl -fsSLO $R/compose.yml
    sudo -u sal curl -fsSL -o .env $R/.env.example && sudo -u sal chmod 600 .env
    sudo -u sal curl -fsSL -o config/services.yml $R/config/services.example.yml
