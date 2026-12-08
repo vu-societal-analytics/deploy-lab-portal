@@ -123,15 +123,19 @@ On the lab server, in `/opt/lab-portal`, as the account that owns the apps (`sal
    address).
 2. **Download and fill in the settings** (the version: see the repository's tags):
    ```bash
-   mkdir -p /opt/lab-portal/config /opt/lab-portal/caddy && cd /opt/lab-portal
-   V=v0.1.0; R=https://raw.githubusercontent.com/vu-societal-analytics/deploy-lab-portal/$V
-   curl -fsSLO $R/compose.yml
-   curl -fsSL -o .env $R/.env.example && chmod 600 .env       # fill in: LAB_DOMAIN, OIDC_*, SMTP_*
-   curl -fsSL -o config/services.yml $R/config/services.example.yml
-   curl -fsSL -o config/admins.yml $R/config/admins.example.yml
-   mkdir -p data backups && sudo chown 1000:1000 data backups caddy
+   sudo mkdir /opt/lab-portal && sudo chown sal:sal /opt/lab-portal && sudo chmod 750 /opt/lab-portal
+   cd /opt/lab-portal && sudo -u sal mkdir config caddy data backups
+   V=v0.1.1; R=https://raw.githubusercontent.com/vu-societal-analytics/deploy-lab-portal/$V
+   sudo -u sal curl -fsSLO $R/compose.yml
+   sudo -u sal curl -fsSL -o .env $R/.env.example && sudo -u sal chmod 600 .env
+   sudo -u sal curl -fsSL -o config/services.yml $R/config/services.example.yml
+   sudo -u sal curl -fsSL -o config/admins.yml $R/config/admins.example.yml
+   echo "APP_USER=$(id -u sal):$(id -g sal)"                    # put this line in .env
+   sudoedit -u sal .env                                        # fill in: APP_USER, LAB_DOMAIN, OIDC_*, SMTP_*
    ```
-   The portal runs as user 1000 in its container: it writes `data/`, `backups/` and `caddy/Caddyfile`.
+   The portal runs as `sal` (`APP_USER`: a container only knows users by number, so it gets `sal`'s
+   number). So everything it writes (`data/`, `backups/`, `caddy/Caddyfile`) belongs to `sal`, like the
+   rest of `/opt/lab-portal`.
 3. **Start** (ports 80 and 443 must be free: stop any other web server first):
    ```bash
    sudo docker compose pull && sudo docker compose up -d

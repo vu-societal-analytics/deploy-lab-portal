@@ -223,3 +223,32 @@ test('who the user is, from the ID token: email in lower case, the name for disp
   db.upsertUser(id, 'a@x.org', true, '');
   assert.equal(db.getUser(id)!.name, 'Anne', 'a login without a name keeps the known one');
 });
+
+test('a database of v0.1.0 (version 2): the sessions start over, everything else stays', async () => {
+  const { Db } = await import('../src/db.ts');
+  const { DatabaseSync } = await import('node:sqlite');
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const file = `${mkdtempSync(`${tmpdir()}/portal-`)}/v010.db`;
+  const old = new DatabaseSync(file);
+  old.exec(`
+    CREATE TABLE users (iss TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, email_verified INTEGER NOT NULL, name TEXT,
+      first_login INTEGER NOT NULL, last_login INTEGER NOT NULL, PRIMARY KEY (iss, sub));
+    CREATE TABLE members (iss TEXT NOT NULL, sub TEXT NOT NULL, added_by TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (iss, sub));
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, iss TEXT NOT NULL, sub TEXT NOT NULL, sid TEXT, email TEXT NOT NULL,
+      email_verified INTEGER NOT NULL, has_mfa INTEGER NOT NULL, auth_at INTEGER NOT NULL, id_token TEXT NOT NULL,
+      created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
+    CREATE INDEX sessions_sid ON sessions (sid);
+    INSERT INTO users VALUES ('i', 's', 'a@x.org', 1, 'Anne', 1, 1);
+    INSERT INTO members VALUES ('i', 's', 'admin', 1);
+    INSERT INTO sessions VALUES ('h', 'i', 's', NULL, 'a@x.org', 1, 0, 1, 't', 1, 1);
+    PRAGMA user_version = 2;`);
+  old.close();
+  const db = new Db(file);
+  assert.equal(db.getUser({ iss: 'i', sub: 's' })?.name, 'Anne', 'users stay');
+  assert.ok(db.isMember({ iss: 'i', sub: 's' }), 'members stay');
+  assert.equal(db.getSession('h'), undefined, 'the old sessions are gone');
+  db.insertSession({ id: 'n', iss: 'i', sub: 's', email: 'a@x.org', email_verified: 1, has_mfa: 0, auth_at: 0, step_up_at: 0, id_token: 't', refresh_token: 'r', checked_at: 0, created_at: 0, last_seen: 0 });
+  assert.equal(db.getSession('n')?.refresh_token, 'r', 'new sessions work');
+  assert.doesNotThrow(() => new Db(file), 'and it opens again as version 3');
+});

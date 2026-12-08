@@ -6,9 +6,12 @@ services:
   portal:
     # Built from portal/ and published by GitHub Actions for every version tag. To upgrade: download
     # the compose.yml of the new version (it names its own image), then docker compose pull && up -d.
-    image: ghcr.io/vu-societal-analytics/lab-portal:0.1.0
+    image: ghcr.io/vu-societal-analytics/lab-portal:0.1.1
     restart: unless-stopped
     env_file: .env
+    # Runs as the server's app account (sal), so the files it writes belong to sal: APP_USER in .env.
+    # A container only knows users by number, so it gets sal's number, e.g. 999:999 (see .env.example).
+    user: "${APP_USER:?set APP_USER in .env to sal's number: id -u sal; id -g sal}"
     environment:
       SERVICES_FILE: /config/services.yml
       ADMINS_FILE: /config/admins.yml

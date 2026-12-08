@@ -51,7 +51,7 @@ export type LoginRow = { state: string; nonce: string; verifier: string; rd: str
 
 export type LogRow = { at: number; actor: string; action: string; subject: string };
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 3;
 const now = () => Math.floor(Date.now() / 1000);
 
 export class Db {
@@ -62,7 +62,10 @@ export class Db {
     this.db = new DatabaseSync(file);
     const version = (this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
     const empty = !this.db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table'`).get();
-    if (!empty && version !== SCHEMA_VERSION)
+    // From v0.1.0 (version 2): only the sessions changed, so they start over (everyone signs in again once);
+    // users, members, invitations, requests and the log stay
+    if (!empty && version === 2) this.db.exec('DROP INDEX IF EXISTS sessions_sid; DROP TABLE sessions; PRAGMA user_version = 3;');
+    else if (!empty && version !== SCHEMA_VERSION)
       throw new Error(`${file} has database version ${version}, this portal needs ${SCHEMA_VERSION}: see the README (Updates)`);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
