@@ -68,8 +68,8 @@ h2 { font-size: 1.15rem; margin: 2rem 0 0.75rem; }
 .services { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
 .services a {
   display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
+  align-items: flex-start;
+  gap: 0.9rem;
   height: 100%;
   padding: 1rem 1.1rem;
   background: #fff;
@@ -82,6 +82,15 @@ h2 { font-size: 1.15rem; margin: 2rem 0 0.75rem; }
 .services strong { color: var(--sal-blue); font-size: 1.05rem; }
 .services span { color: var(--sal-muted); font-size: 0.95rem; }
 .services em { font-style: normal; font-size: 0.8rem; color: var(--sal-muted); }
+.services .text { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
+.services .icon { flex: none; width: 44px; height: 44px; border-radius: 10px; object-fit: contain; }
+.services .letter { display: grid; place-items: center; color: #fff; font-weight: 600; font-size: 1.25rem; background: var(--sal-blue); }
+.services .letter.c0 { background: #014064; }
+.services .letter.c1 { background: #0d7a8c; }
+.services .letter.c2 { background: #5b4b8a; }
+.services .letter.c3 { background: #8a5a14; }
+.services .letter.c4 { background: #2f6b3a; }
+.services .letter.c5 { background: #9b3d4f; }
 
 button, .button {
   display: inline-block;

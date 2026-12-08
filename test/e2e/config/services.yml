@@ -4,6 +4,7 @@ services:
     description: For members
     upstream: 127.0.0.1:9001
     mfa: optional
+    icon: notes.svg
   secret:
     name: Secret
     description: Needs a second factor
@@ -33,3 +34,10 @@ services:
     name: Gone
     upstream: 127.0.0.1:9009
     access: public
+
+links:
+  elsewhere:
+    name: Elsewhere
+    description: A site on another server
+    url: https://elsewhere.example.org
+    show: everyone

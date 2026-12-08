@@ -129,6 +129,10 @@ setTimeout(() => {
     const anon = await person();
     await anon.goto('https://notes.lab.test/');
     check('a service without a session sends to the login', anon.url().startsWith(`${KC}/realms/test/`));
+    await anon.goto(PORTAL);
+    check('a link for everyone, before signing in', (await anon.locator('.services').innerText()).includes('Elsewhere'));
+    const icon = await curl(`${PORTAL}/icons/notes.svg`);
+    check('the icons, through Caddy', icon.status === 200 && icon.body.includes('<svg'));
 
     const admin = await person();
     await admin.goto(`${PORTAL}/`);
@@ -250,13 +254,15 @@ setTimeout(() => {
     // ---- Settings: a new service; an invalid file keeps the previous settings
     const servicesFile = `${WORK}/config/services.yml`;
     const services = fs.readFileSync(servicesFile, 'utf8');
-    fs.writeFileSync(servicesFile, `${services}  late:\n    name: Late\n    upstream: 127.0.0.1:9003\n    mfa: optional\n`);
+    // (a new service goes under services:, at the top of the file)
+    const withService = (entry) => services.replace('services:\n', `services:\n${entry}`);
+    fs.writeFileSync(servicesFile, withService('  late:\n    name: Late\n    upstream: 127.0.0.1:9003\n    mfa: optional\n'));
     const late = await until(async () => {
       await applicant.goto('https://late.lab.test/');
       return (await json(applicant)).service === 'admintool';
     }, 20000);
     check('a new service in services.yml works within seconds', !!late);
-    fs.writeFileSync(servicesFile, `${services}  broken:\n    upstream: nope\n`);
+    fs.writeFileSync(servicesFile, withService('  late:\n    name: Late\n    upstream: 127.0.0.1:9003\n    mfa: optional\n  broken:\n    upstream: nope\n'));
     await sleep(5000);
     await applicant.goto('https://late.lab.test/');
     check('an invalid services.yml: the previous settings stay', (await json(applicant)).service === 'admintool');

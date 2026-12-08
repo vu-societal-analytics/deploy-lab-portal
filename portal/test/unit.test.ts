@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide, safeReturnUrl, sessionValid, stepUpValid } from '../src/authz.ts';
-import { parseServices, parseAdmins, parseRedirects, parseSpan, Settings, type Service } from '../src/settings.ts';
+import { parseServices, parseAdmins, parseRedirects, parseLinks, parseSpan, Settings, type Service } from '../src/settings.ts';
 import { renderCaddyfile } from '../src/caddy.ts';
 import { hasMfa, identityOf } from '../src/oidc.ts';
 
@@ -252,4 +252,21 @@ test('a database of v0.1.0 (version 2): the sessions start over, everything else
   db.insertSession({ id: 'n', iss: 'i', sub: 's', email: 'a@x.org', email_verified: 1, has_mfa: 0, auth_at: 0, step_up_at: 0, id_token: 't', refresh_token: 'r', checked_at: 0, created_at: 0, last_seen: 0 });
   assert.equal(db.getSession('n')?.refresh_token, 'r', 'new sessions work');
   assert.doesNotThrow(() => new Db(file), 'and it opens again as version 3');
+});
+
+test('links to sites elsewhere, and icons', () => {
+  const text = `services:\n  whisper:\n    upstream: 127.0.0.1:9000\n    mfa: optional\n    icon: whisper.svg\nlinks:\n  amcat:\n    name: AmCAT\n    url: https://amcat.example.org\n    show: everyone\n  wiki:\n    url: https://wiki.example.org/lab\n`;
+  const services = parseServices(text, D);
+  assert.equal(services[0].icon, 'whisper.svg');
+  const links = parseLinks(text, services);
+  assert.deepEqual(links.map((l) => [l.id, l.url, l.show]), [['amcat', 'https://amcat.example.org/', 'everyone'], ['wiki', 'https://wiki.example.org/lab', 'members']], 'members by default');
+  for (const bad of [
+    'links:\n  a:\n    url: http://a.example.org',
+    'links:\n  a:\n    url: javascript:alert(1)',
+    'links:\n  a:\n    url: https://a.example.org\n    show: admins',
+    'links:\n  a:\n    url: https://a.example.org\n    icon: ../secret.svg',
+    'links:\n  a:\n    url: https://a.example.org\n    typo: 1',
+    'services:\n  a:\n    upstream: 127.0.0.1:1\n    mfa: optional\nlinks:\n  a:\n    url: https://a.example.org',
+    'services:\n  a:\n    upstream: 127.0.0.1:1\n    mfa: optional\n    icon: a.exe',
+  ]) assert.throws(() => parseLinks(bad, parseServices(bad, D)), undefined, bad);
 });

@@ -1,7 +1,8 @@
 // services.yml (the services and their access rules) and admins.yml (the lab admins, by account ID).
 // Both are edited on the server and only read by the portal: the portal never writes them.
 // Everything the portal itself changes (members, invitations, requests) is in its database.
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 
 export type Access = 'members' | 'admins' | 'public';
@@ -30,7 +31,30 @@ export type Service = {
   sessionMax?: number;
   /** Listed on the portal page */
   show: boolean;
+  /** An image in config/icons/ for its card on the portal, e.g. whisper.svg */
+  icon?: string;
 };
+
+/** A link on the portal to a site elsewhere (e.g. AmCAT on another server): only shown, nothing in Caddy */
+export type Link = {
+  id: string;
+  name: string;
+  description: string;
+  url: string;
+  /** members (default): shown to lab members; everyone: also to people who aren't (yet) */
+  show: 'members' | 'everyone';
+  icon?: string;
+};
+
+/** Icon files: in config/icons/, at most 1 MB */
+export const ICON = /^[a-z0-9][a-z0-9._-]*\.(svg|png|jpg|jpeg|webp)$/;
+export const ICON_MAX_BYTES = 1024 * 1024;
+
+function icon(file: string, id: string, value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !ICON.test(value)) fail(file, `${id}: icon must be a file name in config/icons/, e.g. ${id}.svg (svg, png, jpg or webp)`);
+  return value;
+}
 
 /** An old address that now redirects (permanently, keeping the path) to another site, e.g. after a move under lab. */
 export type Redirect = { from: string; to: string };
@@ -59,14 +83,15 @@ function fail(file: string, message: string): never {
 
 export function parseServices(text: string, labDomain: string, file = 'services.yml'): Service[] {
   const doc = parse(text) ?? {};
-  for (const key of Object.keys(doc)) if (key !== 'services' && key !== 'redirects') fail(file, `unknown section "${key}" (only services and redirects)`);
+  for (const key of Object.keys(doc))
+    if (!['services', 'links', 'redirects'].includes(key)) fail(file, `unknown section "${key}" (only services, links and redirects)`);
   const entries = doc.services ?? {};
   if (typeof entries !== 'object' || Array.isArray(entries)) fail(file, '"services" must be a map of subdomain names');
   const services: Service[] = [];
   for (const [id, raw] of Object.entries<any>(entries)) {
     if (!SUBDOMAIN.test(id)) fail(file, `"${id}" is not a valid subdomain name`);
     if (!raw || typeof raw !== 'object') fail(file, `${id}: settings missing`);
-    const known = ['name', 'description', 'upstream', 'access', 'mfa', 'max_upload', 'timeout', 'session_idle', 'session_max', 'show'];
+    const known = ['name', 'description', 'upstream', 'access', 'mfa', 'max_upload', 'timeout', 'session_idle', 'session_max', 'show', 'icon'];
     for (const key of Object.keys(raw)) if (!known.includes(key)) fail(file, `${id}: unknown setting "${key}"`);
     const upstream = String(raw.upstream ?? '');
     if (!UPSTREAM.test(upstream)) fail(file, `${id}: upstream must be host:port, e.g. 127.0.0.1:9000`);
@@ -97,9 +122,32 @@ export function parseServices(text: string, labDomain: string, file = 'services.
       sessionIdle: span.session_idle,
       sessionMax: span.session_max,
       show: raw.show !== false,
+      icon: icon(file, id, raw.icon),
     });
   }
   return services;
+}
+
+/** The links section of services.yml: sites elsewhere, listed on the portal */
+export function parseLinks(text: string, services: Service[], file = 'services.yml'): Link[] {
+  const entries = (parse(text) ?? {}).links ?? {};
+  if (typeof entries !== 'object' || Array.isArray(entries)) fail(file, '"links" must be a map of names');
+  return Object.entries<any>(entries).map(([id, raw]) => {
+    if (!SUBDOMAIN.test(id)) fail(file, `links: "${id}" must be a short name (lower case letters, digits and -)`);
+    if (services.some((s) => s.id === id)) fail(file, `links: ${id} is already a service`);
+    if (!raw || typeof raw !== 'object') fail(file, `links: ${id}: settings missing`);
+    for (const key of Object.keys(raw)) if (!['name', 'description', 'url', 'show', 'icon'].includes(key)) fail(file, `links: ${id}: unknown setting "${key}"`);
+    let url: URL | undefined;
+    try {
+      url = new URL(String(raw.url));
+    } catch {
+      // checked below
+    }
+    if (!url || url.protocol !== 'https:' || url.username || url.password) fail(file, `links: ${id}: url must be an address like https://amcat.example.org`);
+    const show = raw.show ?? 'members';
+    if (show !== 'members' && show !== 'everyone') fail(file, `links: ${id}: show must be members or everyone`);
+    return { id, name: String(raw.name ?? id), description: String(raw.description ?? ''), url: url.href, show, icon: icon(file, `links: ${id}`, raw.icon) };
+  });
 }
 
 /** The redirects section of services.yml: old address -> the origin it moved to (https://...). */
@@ -141,6 +189,7 @@ export function parseAdmins(text: string, file = 'admins.yml'): Admin[] {
 /** Reads both files, and reads them again when they change (checked at most every few seconds). */
 export class Settings {
   services: Service[] = [];
+  links: Link[] = [];
   redirects: Redirect[] = [];
   admins: Admin[] = [];
   private stamp = '';
@@ -149,6 +198,11 @@ export class Settings {
 
   constructor(private servicesFile: string, private adminsFile: string, private labDomain: string) {
     this.reload(true);
+  }
+
+  /** config/icons/, next to services.yml */
+  get iconsDir(): string {
+    return join(dirname(this.servicesFile), 'icons');
   }
 
   private currentStamp(): string {
@@ -160,9 +214,13 @@ export class Settings {
     try {
       const text = readFileSync(this.servicesFile, 'utf8');
       const services = parseServices(text, this.labDomain, this.servicesFile);
+      const links = parseLinks(text, services, this.servicesFile);
       const redirects = parseRedirects(text, this.labDomain, services, this.servicesFile);
+      for (const item of [...services, ...links])
+        if (item.icon && !existsSync(join(this.iconsDir, item.icon))) fail(this.servicesFile, `${item.id}: icon ${item.icon} is not in ${this.iconsDir}`);
       const admins = parseAdmins(readFileSync(this.adminsFile, 'utf8'), this.adminsFile);
       this.services = services;
+      this.links = links;
       this.redirects = redirects;
       this.admins = admins;
       this.stamp = this.currentStamp();

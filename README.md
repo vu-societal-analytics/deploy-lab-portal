@@ -32,6 +32,7 @@ that says so, instead of a bare error; other clients get a short `503`.
 |-------------------------|--------------------------------------------------------------------------|------------|
 | `config/services.yml`   | the services: address, upstream, who may use them, second factor or not  | admins, over SSH |
 | `config/admins.yml`     | the lab admins, by account ID                                            | admins, over SSH |
+| `config/icons/`         | images for the cards on the portal (`icon:` in `services.yml`)            | admins, over SSH |
 | `config/caddy/*.caddy`  | other sites on this server, outside the lab zone (plain Caddy configuration) | admins, over SSH |
 | `.env`                  | the provider, the client secret, email, session times                    | admins, over SSH |
 | `data/portal.db`        | users, members, invitations, requests, sessions, the log (SQLite)        | the portal |
@@ -125,7 +126,7 @@ On the lab server, in `/opt/lab-portal`, as the account that owns the apps (`sal
 2. **Download and fill in the settings** (the version: see the repository's tags):
    ```bash
    sudo mkdir /opt/lab-portal && sudo chown sal:sal /opt/lab-portal && sudo chmod 750 /opt/lab-portal
-   cd /opt/lab-portal && sudo -u sal mkdir -p config/caddy caddy data backups
+   cd /opt/lab-portal && sudo -u sal mkdir -p config/caddy config/icons caddy data backups
    V=v0.1.1; R=https://raw.githubusercontent.com/vu-societal-analytics/deploy-lab-portal/$V
    sudo -u sal curl -fsSLO $R/compose.yml
    sudo -u sal curl -fsSL -o .env $R/.env.example && sudo -u sal chmod 600 .env
@@ -153,6 +154,11 @@ On the lab server, in `/opt/lab-portal`, as the account that owns the apps (`sal
   address (one, or a pasted list at once, with or without invitation emails), remove members.
 - **Add or change a service**: edit `config/services.yml`. The portal checks the file; when it is
   invalid it keeps the previous settings and logs why (`docker compose logs portal`).
+- **A site elsewhere on the portal** (e.g. AmCAT on another server): add it under `links:` in
+  `services.yml`, with `show: everyone` to also show it before signing in. Only a link: the site
+  handles its own login.
+- **Icons for the cards:** put an image in `config/icons/` (svg, png, jpg or webp, at most 1 MB) and
+  set `icon: <file>` on the service or link. Without one, the card shows the first letter of the name.
 - **An old address that moved** (e.g. under `lab.`): add it under `redirects:` in `services.yml`.
 - **Another site on this server, outside the lab zone** (e.g. an app at its own address): a file
   `config/caddy/<name>.caddy` with plain Caddy configuration, which the portal never changes, e.g.

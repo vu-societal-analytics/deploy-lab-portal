@@ -1,7 +1,7 @@
 /** @jsxImportSource hono/jsx */
 // The portal's pages: plain HTML and one stylesheet, in the look of the lab's login pages.
 import type { Child } from 'hono/jsx';
-import type { Service } from './settings.js';
+import type { Link, Service } from './settings.js';
 import type { Admin as AdminEntry } from './settings.js';
 import type { InvitationRow, LogRow, MemberRow, RequestRow } from './db.js';
 
@@ -59,7 +59,53 @@ export function Layout(props: { ctx: Ctx; title: string; children: Child }) {
   );
 }
 
-export function Welcome(props: { ctx: Ctx }) {
+/** The picture of a card: the icon from config/icons/, or else the first letter of the name on a colour */
+function CardIcon(props: { name: string; icon?: string }) {
+  if (props.icon) return <img class="icon" src={`/icons/${props.icon}`} alt="" />;
+  const letter = [...props.name.trim()][0]?.toUpperCase() ?? '?';
+  // One of six colours, the same for a name every time (no inline styles: the portal's CSP forbids them)
+  const colour = [...props.name].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) % 6, 7);
+  return (
+    <span class={`icon letter c${colour}`} aria-hidden="true">
+      {letter}
+    </span>
+  );
+}
+
+/** The services of the lab zone, and links to sites elsewhere, as cards */
+function Cards(props: { services?: Service[]; links?: Link[] }) {
+  return (
+    <ul class="services">
+      {(props.services ?? []).map((s) => (
+        <li>
+          <a href={`https://${s.host}/`}>
+            <CardIcon name={s.name} icon={s.icon} />
+            <span class="text">
+              <strong>{s.name}</strong>
+              {s.description && <span>{s.description}</span>}
+              {s.mfa === 'required' && s.access !== 'public' && <em>Second factor required</em>}
+            </span>
+          </a>
+        </li>
+      ))}
+      {(props.links ?? []).map((l) => (
+        <li>
+          <a href={l.url}>
+            <CardIcon name={l.name} icon={l.icon} />
+            <span class="text">
+              <strong>{l.name}</strong>
+              {l.description && <span>{l.description}</span>}
+              <em>Elsewhere: {new URL(l.url).host}</em>
+            </span>
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** links: the links shown to everyone (show: everyone) */
+export function Welcome(props: { ctx: Ctx; links: Link[] }) {
   return (
     <Layout ctx={props.ctx} title="Welcome">
       <section class="card center">
@@ -76,11 +122,17 @@ export function Welcome(props: { ctx: Ctx }) {
             : 'No account yet? Ask a lab admin for an invitation.'}
         </p>
       </section>
+      {props.links.length > 0 && (
+        <>
+          <h2>Other tools</h2>
+          <Cards links={props.links} />
+        </>
+      )}
     </Layout>
   );
 }
 
-export function Home(props: { ctx: Ctx; services: Service[]; hasMfa: boolean }) {
+export function Home(props: { ctx: Ctx; services: Service[]; links: Link[]; hasMfa: boolean }) {
   return (
     <Layout ctx={props.ctx} title="Lab services">
       {!props.hasMfa && props.ctx.accountUrl && (
@@ -90,24 +142,23 @@ export function Home(props: { ctx: Ctx; services: Service[]; hasMfa: boolean }) 
         </div>
       )}
       <h1>Lab services</h1>
-      {props.services.length === 0 && <p class="muted">No services yet.</p>}
-      <ul class="services">
-        {props.services.map((s) => (
-          <li>
-            <a href={`https://${s.host}/`}>
-              <strong>{s.name}</strong>
-              {s.description && <span>{s.description}</span>}
-              {s.mfa === 'required' && s.access !== 'public' && <em>Second factor required</em>}
-            </a>
-          </li>
-        ))}
-      </ul>
+      {props.services.length === 0 && props.links.length === 0 && <p class="muted">No services yet.</p>}
+      <Cards services={props.services} links={props.links} />
     </Layout>
   );
 }
 
 /** name: from the provider (or earlier), to fill in the request form */
-export function NotMember(props: { ctx: Ctx; verified: boolean; pending?: RequestRow; rejected?: RequestRow; serviceName?: string; name: string }) {
+export function NotMember(props: {
+  ctx: Ctx;
+  verified: boolean;
+  pending?: RequestRow;
+  rejected?: RequestRow;
+  serviceName?: string;
+  name: string;
+  /** The links shown to everyone (show: everyone) */
+  links: Link[];
+}) {
   return (
     <Layout ctx={props.ctx} title="Lab membership">
       <section class="card">
@@ -143,6 +194,12 @@ export function NotMember(props: { ctx: Ctx; verified: boolean; pending?: Reques
           </>
         )}
       </section>
+      {props.links.length > 0 && (
+        <>
+          <h2>Other tools</h2>
+          <Cards links={props.links} />
+        </>
+      )}
     </Layout>
   );
 }

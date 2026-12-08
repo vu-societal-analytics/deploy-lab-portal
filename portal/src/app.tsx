@@ -6,9 +6,11 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { csrf } from 'hono/csrf';
 import { secureHeaders } from 'hono/secure-headers';
 import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Config } from './config.js';
 import type { Db, Id, SessionRow } from './db.js';
-import type { SessionLimits, Settings } from './settings.js';
+import { ICON, ICON_MAX_BYTES, type SessionLimits, type Settings } from './settings.js';
 import type { LoginResult, Oidc } from './oidc.js';
 import type { Mail } from './mail.js';
 import { decide, isLabMember, safeReturnUrl, sessionValid, stepUpValid, type Membership, type Person } from './authz.js';
@@ -301,6 +303,32 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
   );
 
   // ---- The overview
+  /** Links to sites elsewhere that are also shown to people who aren't (yet) members */
+  const forEveryone = () => settings.links.filter((l) => l.show === 'everyone');
+
+  // Icons for the cards, from config/icons/ (files the admins put there: served as images, never run)
+  app.get('/icons/:file', (c) => {
+    const file = c.req.param('file');
+    if (!ICON.test(file)) return c.notFound();
+    const path = join(settings.iconsDir, file);
+    let data: Buffer;
+    try {
+      if (statSync(path).size > ICON_MAX_BYTES) return c.notFound();
+      data = readFileSync(path);
+    } catch {
+      return c.notFound();
+    }
+    const ext = file.slice(file.lastIndexOf('.') + 1);
+    const type = { svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' }[ext]!;
+    return c.body(new Uint8Array(data), 200, {
+      'Content-Type': type,
+      'Cache-Control': 'public, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
+      // An SVG opened on its own can't run scripts on the portal's address
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    });
+  });
+
   const notMember = (s: SessionRow, serviceName?: string) => {
     const last = db.lastRequestOf(idOf(s));
     return (
@@ -311,17 +339,18 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
         rejected={last?.status === 'rejected' && now() - (last.decided_at ?? 0) < REQUEST_AGAIN_AFTER ? last : undefined}
         serviceName={serviceName}
         name={db.getUser(idOf(s))?.name ?? ''}
+        links={forEveryone()}
       />
     );
   };
 
   app.get('/', async (c) => {
     const s = await session(c);
-    if (!s) return c.html(<V.Welcome ctx={ctx()} />);
+    if (!s) return c.html(<V.Welcome ctx={ctx()} links={forEveryone()} />);
     if (!isMember(s)) return c.html(notMember(s));
     const admin = isAdmin(s);
     const visible = settings.services.filter((sv) => sv.show && (sv.access !== 'admins' || admin));
-    return c.html(<V.Home ctx={ctx(s)} services={visible} hasMfa={!!s.has_mfa} />);
+    return c.html(<V.Home ctx={ctx(s)} services={visible} links={settings.links} hasMfa={!!s.has_mfa} />);
   });
 
   // Why a service refused: not a member (request membership), or admins only

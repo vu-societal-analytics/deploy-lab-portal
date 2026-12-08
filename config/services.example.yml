@@ -14,6 +14,8 @@
 #   session_max           e.g. 8h and 7d for a notebook server that runs without the user doing anything.
 #                         The sign-in is shared: other apps keep their own (default) limits
 #   show                  false: not listed on the portal
+#   icon                  an image for its card on the portal, in config/icons/ (svg, png, jpg or webp,
+#                         at most 1 MB), e.g. whisper.svg; without one, the card shows the first letter
 
 services:
   whisper:
@@ -30,6 +32,16 @@ services:
     description: Language models
     upstream: 127.0.0.1:8080
     access: public              # its own login (and API keys)
+
+# Sites elsewhere (e.g. on another server), listed on the portal as cards. Only a link: nothing in Caddy,
+# no lab login (the site has its own). name, description, url (https://...), icon as above, and show:
+# members (default: lab members see it) or everyone (also on the page before signing in).
+links:
+  amcat:
+    name: AmCAT
+    description: Storing, managing and sharing research data
+    url: https://amcat.societal-analytics.nl
+    show: everyone
 
 # Old addresses that moved (e.g. under lab.): a permanent redirect that keeps the path.
 # Their DNS must point to this server.

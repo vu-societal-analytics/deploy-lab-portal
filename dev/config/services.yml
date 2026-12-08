@@ -6,6 +6,7 @@ services:
     description: For lab members
     upstream: 127.0.0.1:8001
     mfa: optional
+    icon: notes.svg
   secret:
     name: Secret
     description: Only with a second factor
@@ -17,3 +18,11 @@ services:
     upstream: 127.0.0.1:8003
     access: admins
     mfa: required
+
+# Sites elsewhere, shown on the portal (show: everyone also shows them to people who aren't members)
+links:
+  amcat:
+    name: AmCAT
+    description: Storing, managing and sharing research data
+    url: https://amcat.example.org
+    show: everyone
