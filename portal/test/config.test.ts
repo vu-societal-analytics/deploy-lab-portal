@@ -30,3 +30,12 @@ test('the account page: required while a second factor can be required', () => {
   assert.equal(configWith(OIDC).accountUrl, OIDC_ACCOUNT_URL);
   assert.equal(configWith({ ...withoutAccount, AUTH_INSECURE_DISABLE_2FA: 'true' }).accountUrl, '', 'without 2FA: optional');
 });
+
+test('the account page link has a way back to the portal (Keycloak: referrer, to a registered redirect URI)', () => {
+  const cfg = configWith(OIDC);
+  const u = new URL(cfg.accountLink);
+  assert.equal(`${u.origin}${u.pathname}`, `${ISS}/account`);
+  assert.equal(u.searchParams.get('referrer'), 'lab-portal');
+  assert.equal(u.searchParams.get('referrer_uri'), 'https://lab.example.org/callback');
+  assert.equal(cfg.accountUrl, `${ISS}/account`, 'the plain address stays for emails');
+});

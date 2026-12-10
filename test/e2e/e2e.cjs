@@ -37,12 +37,24 @@ async function until(fn, ms = 15000) {
 /** The current code of the test user's authenticator app (RFC 6238). Keycloak uses the stored secret's
  *  characters as the key (an app would get them base32-encoded in the QR code). */
 const OTP_SECRET = 'JBSWY3DPEHPK3PXP';
-function totp() {
+function totp(key = Buffer.from(OTP_SECRET)) {
   const counter = Buffer.alloc(8);
   counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
-  const h = crypto.createHmac('sha1', Buffer.from(OTP_SECRET)).update(counter).digest();
+  const h = crypto.createHmac('sha1', key).update(counter).digest();
   const o = h[19] & 15;
   return String((h.readUInt32BE(o) & 0x7fffffff) % 1e6).padStart(6, '0');
+}
+
+/** The key behind the base32 text that Keycloak shows when setting up an authenticator ("Unable to scan?") */
+function base32(text) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const bits = [...text.replace(/[\s=]/g, '').toUpperCase()].map((ch) => alphabet.indexOf(ch).toString(2).padStart(5, '0')).join('');
+  return Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)));
+}
+/** Keycloak doesn't accept the same one-time code twice: wait for the next one */
+async function nextCodePeriod() {
+  const period = Math.floor(Date.now() / 30000);
+  while (Math.floor(Date.now() / 30000) === period) await sleep(500);
 }
 
 /** curl against Caddy (lab.test on 127.0.0.1), for requests a browser can't make. Not synchronous: the
@@ -90,7 +102,7 @@ function echo(name, port) {
 }
 
 /** Fills Keycloak's login form (the username is skipped when Keycloak asks to re-authenticate) */
-async function keycloakLogin(page, email, { otp = false } = {}) {
+async function keycloakLogin(page, email, { otp = false, otpKey } = {}) {
   const stuck = async (step) => {
     const text = await page.locator('body').innerText().catch(() => '');
     throw new Error(`Signing in as ${email}, ${step}, at ${page.url()}: ${text.slice(0, 400)}`);
@@ -101,7 +113,7 @@ async function keycloakLogin(page, email, { otp = false } = {}) {
   await page.click('#kc-login');
   if (otp) {
     await page.waitForSelector('#otp', { timeout: 15000 }).catch(() => stuck('no one-time code field'));
-    await page.fill('#otp', totp());
+    await page.fill('#otp', totp(otpKey));
     await page.click('#kc-login');
   }
   await page.waitForURL((u) => !u.toString().startsWith(KC), { timeout: 15000 }).catch(() => stuck('still at the provider'));
@@ -139,12 +151,12 @@ setTimeout(() => {
     await admin.click('a.button:has-text("Sign in")');
     await keycloakLogin(admin, 'admin@x.org', { otp: true });
     check('the admin (moved from admins.yml into the portal) sees the services', (await admin.locator('.services').innerText()).includes('Admin tool'));
-    check('"Sign-in & security" in the user menu: the provider\'s account page', (await admin.locator('.usermenu a', { hasText: 'Sign-in & security' }).getAttribute('href')) === `${KC}/realms/test/account`);
+    check('"Sign-in & security" in the user menu: the provider\'s account page', (await admin.locator('.usermenu a', { hasText: 'Sign-in & security' }).getAttribute('href')).startsWith(`${KC}/realms/test/account?referrer=lab-portal`));
     await admin.goto(`${PORTAL}/profile`);
     check('the profile shows the account ID', (await admin.locator('main').innerText()).includes(ADMIN_ID));
     await admin.goto(`${PORTAL}/admin/admins`);
     const adminsTab = await admin.locator('main').innerText();
-    check('the Admins tab lists the admin, with the address from the login', adminsTab.includes('admin@x.org') && adminsTab.includes('Request emails: on'));
+    check('the Admins tab lists the admin, with the address from the login, and request emails on', adminsTab.includes('admin@x.org') && (await admin.locator('button.switch[aria-checked="true"]').count()) === 1);
 
     // ---- A membership request
     const applicant = await person();
@@ -174,7 +186,7 @@ setTimeout(() => {
     check('mfa: required without a second factor: explained', applicant.url().startsWith(`${PORTAL}/mfa`) && (await applicant.content()).includes('requires a login with a second factor'));
     await applicant.click('a.button:has-text("Sign in with your second factor")');
     await keycloakLogin(applicant, 'applicant@x.org');
-    check('after signing in again without one: how to add one', applicant.url().includes('retried=1') && (await applicant.content()).includes('has no second factor yet'));
+    check('after signing in again without one: how to add one', applicant.url().includes('retried=1') && (await applicant.content()).includes('has none yet'));
     // A fresh login right after the last one must still be asked for (Keycloak skips max_age=0 within the second)
     await applicant.goto(`${PORTAL}/login?step_up=1&rd=${encodeURIComponent(`${PORTAL}/`)}`);
     check('a fresh login is asked for, also right after a login', applicant.url().startsWith(KC));
@@ -258,6 +270,32 @@ setTimeout(() => {
     await batchUser.goto(`${PORTAL}/login`);
     await keycloakLogin(batchUser, 'batch@x.org');
     check('... and the invited person is a member at their first sign-in', (await batchUser.locator('h1').innerText()) === 'Lab services');
+
+    // ---- A new second factor: set up in the account console, back to the portal, confirmed without signing out
+    check('without a second factor: the overview offers to confirm a new one', (await batchUser.locator('.banner').innerText()).includes('Confirm it'));
+    const accountLink = await batchUser.locator('.banner a', { hasText: 'Sign-in & security' }).getAttribute('href');
+    check('the account page link has the way back (referrer)', accountLink.includes('referrer=lab-portal') && accountLink.includes(encodeURIComponent('https://lab.test/callback')));
+    await batchUser.goto(accountLink.replace('/account?', '/account/account-security/signing-in?'));
+    const setUp = batchUser.getByRole('button', { name: /set up authenticator/i });
+    await batchUser.locator('#password').or(setUp).first().waitFor({ timeout: 15000 });
+    if (await batchUser.locator('#password').isVisible()) {
+      if (await batchUser.locator('#username').isVisible()) await batchUser.fill('#username', 'batch@x.org');
+      await batchUser.fill('#password', PASSWORD);
+      await batchUser.click('#kc-login');
+    }
+    await setUp.click();
+    await batchUser.click('#mode-manual');
+    const otpKey = base32(await batchUser.locator('#kc-totp-secret-key').innerText());
+    await batchUser.fill('#totp', totp(otpKey));
+    await batchUser.click('#saveTOTPBtn');
+    await batchUser.getByRole('link', { name: 'Back to Lab portal' }).click();
+    await batchUser.waitForURL(`${PORTAL}/`);
+    check('"Back to Lab portal" from the account console, after setting up an authenticator', batchUser.url() === `${PORTAL}/`);
+    check('... where the new factor does not count yet', (await batchUser.locator('.banner').count()) === 1);
+    await nextCodePeriod();
+    await batchUser.click('.banner a:has-text("Confirm it")');
+    await keycloakLogin(batchUser, 'batch@x.org', { otp: true, otpKey });
+    check('"Confirm it": one sign-in with the new factor, and it counts (without signing out)', (await batchUser.locator('.banner').count()) === 0 && (await batchUser.locator('h1').innerText()) === 'Lab services');
 
     // ---- Requests from other sites, forged headers
     check('a form post from another site is refused (CSRF)', (await curl(`${PORTAL}/admin/invitations`, ['-X', 'POST', '-H', 'Origin: https://evil.test', '-d', 'email=x@x.org&name=X'])).status === 403);

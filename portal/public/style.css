@@ -83,6 +83,22 @@ h2 { font-size: 1.15rem; margin: 2rem 0 0.75rem; }
 }
 .card.center { text-align: center; }
 
+/* The switch for request emails */
+td.actions form.switch-row { display: inline-flex; align-items: center; gap: 0.6rem; margin-right: 1rem; vertical-align: middle; text-align: left; }
+.switch {
+  position: relative; width: 2.5rem; height: 1.4rem; padding: 0; border-radius: 999px;
+  border: 1px solid var(--sal-line); background: var(--sal-line); flex: none;
+}
+.switch .knob { position: absolute; top: 2px; left: 2px; width: calc(1.4rem - 6px); height: calc(1.4rem - 6px); border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); transition: left 0.15s; }
+.switch[aria-checked="true"] { background: var(--sal-blue); border-color: var(--sal-blue); }
+.switch[aria-checked="true"] .knob { left: calc(100% - 1.4rem + 4px); }
+.switch:hover { background: var(--sal-line); }
+.switch[aria-checked="true"]:hover { background: var(--sal-blue-dark); }
+.switch:disabled { opacity: 0.6; cursor: not-allowed; }
+.reason { display: block; font-size: 0.8rem; }
+.button.small { padding: 0.25rem 0.7rem; font-size: 0.9rem; }
+.banner p { margin: 0.25rem 0; }
+
 .banner {
   background: var(--sal-warn-bg);
   border: 1px solid var(--sal-warn-line);

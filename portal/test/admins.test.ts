@@ -182,3 +182,30 @@ test('a database of v0.1.1 (version 3): institution, department and the admins a
   assert.ok(db.isAdmin({ iss: 'i', sub: 's' }));
   assert.doesNotThrow(() => new Db(file), 'and it opens again as version 4');
 });
+
+test('a new second factor: the overview offers to confirm it, without signing out; back from the account page', async () => {
+  const { app, db, signIn, page, post } = setup();
+  const boss = await signIn('boss@x.org');
+  db.upsertUser({ iss: DEV_ISSUER, sub: 'plain@x.org' }, 'plain@x.org', true);
+  db.addMember({ iss: DEV_ISSUER, sub: 'plain@x.org' }, 'test');
+  const res = await app.request('/login', {
+    method: 'POST',
+    headers: { Origin: 'http://localhost:3000', 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'email=plain%40x.org',
+  });
+  const plain = { Cookie: res.headers.get('set-cookie')!.split(';')[0] };
+  const home = await page(plain, '/');
+  assert.match(home, /Confirm it/);
+  assert.match(home, /href="http:\/\/localhost:3000\/login\?rd=http%3A%2F%2Flocalhost%3A3000%2F&amp;step_up=1"/, 'a fresh sign-in with the second factor');
+  assert.doesNotMatch(await page(boss, '/'), /Confirm it/, 'not for a sign-in with a second factor');
+  assert.match(await page(plain, '/mfa?rd=http%3A%2F%2Flocalhost%3A3000%2F&retried=1'), /That sign-in didn(&#39;|')t use a second factor/);
+  const back = await app.request('/callback');
+  assert.equal(back.status, 302);
+  assert.equal(back.headers.get('location'), '/', '"Back to Lab portal": the callback without a sign-in goes to the overview');
+  // the switch: the only admin with request emails can't turn them off, and the page says why
+  const admins = await page(boss, '/admin/admins');
+  assert.match(admins, /role="switch" aria-checked="true" disabled=""/);
+  assert.match(admins, /the only admin who gets them/);
+  assert.match(admins, /the last admin/);
+  void post;
+});

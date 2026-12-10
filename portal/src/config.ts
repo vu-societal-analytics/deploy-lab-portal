@@ -52,6 +52,15 @@ export function loadConfig() {
       'Missing setting: OIDC_ACCOUNT_URL, the account page where users set up their second factor ' +
         '(for Keycloak: https://<host>/realms/<realm>/account). A provider without one: AUTH_INSECURE_DISABLE_2FA=true.',
     );
+  /** The account page link with a way back: Keycloak's account console shows "Back to <client>" for referrer and
+   *  referrer_uri, when that address is one of the client's redirect URIs (other providers ignore the parameters) */
+  const accountLink = (url: string, clientId: string, back: string) => {
+    if (!url || !clientId) return url;
+    const u = new URL(url);
+    u.searchParams.set('referrer', clientId);
+    u.searchParams.set('referrer_uri', back);
+    return u.toString();
+  };
   const config = {
     devMode,
     /** The lab zone: the portal at https://<labDomain>, the services at https://<name>.<labDomain> */
@@ -85,6 +94,10 @@ export function loadConfig() {
     /** The provider's account page, where users change their password and set up their second factor (in Keycloak:
      *  the realm's account console). Required unless AUTH_INSECURE_DISABLE_2FA (the lab's Authentication standard). */
     accountUrl: env('OIDC_ACCOUNT_URL', devMode ? `http://localhost:${listenPort}/` : ''),
+    /** The same, for links on the portal's pages: with the way back to the portal (its callback, a registered redirect URI) */
+    accountLink: devMode
+      ? `http://localhost:${listenPort}/`
+      : accountLink(env('OIDC_ACCOUNT_URL', ''), env('OIDC_CLIENT_ID', ''), `https://${labDomain}/callback`),
     /** Files */
     servicesFile: env('SERVICES_FILE', '/config/services.yml'),
     /** admins.yml of v0.1.1 and earlier: read once, to move the admins into the database */

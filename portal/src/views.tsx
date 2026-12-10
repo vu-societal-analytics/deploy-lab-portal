@@ -133,13 +133,24 @@ export function Welcome(props: { ctx: Ctx; links: Link[] }) {
   );
 }
 
-export function Home(props: { ctx: Ctx; services: Service[]; links: Link[]; hasMfa: boolean }) {
+/** confirmMfaUrl: a fresh sign-in with the second factor, after adding one (a new factor counts from the next sign-in) */
+export function Home(props: { ctx: Ctx; services: Service[]; links: Link[]; hasMfa: boolean; confirmMfaUrl: string }) {
   return (
     <Layout ctx={props.ctx} title="Lab services">
       {!props.hasMfa && props.ctx.accountUrl && (
         <div class="banner">
-          <strong>Protect your account with a second factor.</strong> Add an authenticator app or a passkey under{' '}
-          <a href={props.ctx.accountUrl}>Sign-in &amp; security</a>. Some services require it.
+          <p>
+            <strong>Protect your account with a second factor.</strong> Add an authenticator app or a passkey under{' '}
+            <a href={props.ctx.accountUrl}>Sign-in &amp; security</a> (you may have to enter your password there first).
+            Some services require it.
+          </p>
+          <p>
+            A new second factor counts from your next sign-in. Added one?{' '}
+            <a class="button small" href={props.confirmMfaUrl}>
+              Confirm it
+            </a>{' '}
+            <span class="muted">(sign in once with it; you stay signed in)</span>
+          </p>
         </div>
       )}
       <h1>Lab services</h1>
@@ -267,14 +278,16 @@ export function Message(props: { ctx: Ctx; title: string; children: Child }) {
   );
 }
 
-export function NeedsMfa(props: { ctx: Ctx; serviceName: string; retryUrl: string; afterRetry: boolean }) {
+/** serviceName: the service that requires it; none when confirming a new second factor from the overview */
+export function NeedsMfa(props: { ctx: Ctx; serviceName?: string; retryUrl: string; afterRetry: boolean }) {
   return (
     <Message ctx={props.ctx} title="Second factor required">
-      <p>{props.serviceName} requires a login with a second factor (an authenticator app or a passkey).</p>
+      {props.serviceName && <p>{props.serviceName} requires a login with a second factor (an authenticator app or a passkey).</p>}
       {props.afterRetry ? (
         <p>
-          Your account has no second factor yet. Add one under <a href={props.ctx.accountUrl}>Sign-in &amp; security</a>,
-          then <a href={props.retryUrl}>sign in again</a>.
+          That sign-in didn't use a second factor: your account has none yet. Add one under{' '}
+          <a href={props.ctx.accountUrl}>Sign-in &amp; security</a> (you may have to enter your password there first), then{' '}
+          <a href={props.retryUrl}>confirm it</a>.
         </p>
       ) : (
         <p>
@@ -550,11 +563,13 @@ export function AdminMembers(props: { frame: AdminFrame; members: Page<MemberRow
 
 export function AdminAdmins(props: { frame: AdminFrame; admins: AdminRow[]; invitations: AdminInvitationRow[] }) {
   const off = !props.frame.recent;
+  /** Only one admin gets the request emails: theirs can't be turned off */
+  const onlyNotified = props.admins.filter((a) => a.notify).length === 1;
   return (
     <AdminLayout {...props.frame}>
       <p class="muted">
         Admins approve membership requests, invite and remove members, and manage the admins. Every change to the admins is
-        emailed to all admins. "Request emails": who gets an email about new membership requests.
+        emailed to all admins. "Request emails": who gets an email about new membership requests (at least one admin).
       </p>
       <table>
         {props.admins.map((a) => (
@@ -578,13 +593,18 @@ export function AdminAdmins(props: { frame: AdminFrame; admins: AdminRow[]; invi
               Added by {a.added_by}, {date(a.added_at)}
             </td>
             <td class="actions">
-              <form method="post" action="/admin/admins/notify">
+              <form method="post" action="/admin/admins/notify" class="switch-row">
                 <input type="hidden" name="iss" value={a.iss} />
                 <input type="hidden" name="sub" value={a.sub} />
                 <input type="hidden" name="notify" value={a.notify ? '0' : '1'} />
-                <button class="secondary" disabled={off} title="Whether this admin gets an email about new membership requests">
-                  Request emails: {a.notify ? 'on' : 'off'}
+                <button class="switch" role="switch" aria-checked={a.notify ? 'true' : 'false'} disabled={off || (!!a.notify && onlyNotified)}
+                  aria-label={`Request emails for ${a.name ?? a.email ?? a.sub}`}>
+                  <span class="knob" />
                 </button>
+                <span>
+                  Request emails
+                  {!!a.notify && onlyNotified && <span class="muted reason">the only admin who gets them</span>}
+                </span>
               </form>
               <form method="post" action="/admin/admins/remove">
                 <input type="hidden" name="iss" value={a.iss} />
@@ -592,6 +612,7 @@ export function AdminAdmins(props: { frame: AdminFrame; admins: AdminRow[]; invi
                 <button class="secondary" disabled={off || props.admins.length === 1}>
                   Remove
                 </button>
+                {props.admins.length === 1 && <span class="muted reason">the last admin</span>}
               </form>
             </td>
           </tr>

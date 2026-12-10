@@ -119,7 +119,7 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
   const adminName = (s: SessionRow) => db.getUser(idOf(s))?.name || s.email;
   const ctx = (s?: SessionRow | null): V.Ctx => ({
     labName: cfg.labName,
-    accountUrl: cfg.accountUrl,
+    accountUrl: cfg.accountLink,
     registrationOpen: cfg.registrationOpen,
     email: s?.email,
     name: s ? (db.getUser(idOf(s))?.name ?? undefined) : undefined,
@@ -220,6 +220,8 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
   });
 
   app.get('/callback', async (c) => {
+    // Without a sign-in: "Back to Lab portal" from the provider's account page (see accountLink)
+    if (!c.req.query('state') && !c.req.query('code') && !c.req.query('error')) return c.redirect('/', 302);
     const state = c.req.query('state') ?? '';
     const cookieState = getCookie(c, LOGIN_COOKIE);
     deleteCookie(c, LOGIN_COOKIE, { path: '/callback', secure });
@@ -375,7 +377,9 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
     if (!isMember(s)) return c.html(notMember(s));
     const admin = isAdmin(s);
     const visible = settings.services.filter((sv) => sv.show && (sv.access !== 'admins' || admin));
-    return c.html(<V.Home ctx={ctx(s)} services={visible} links={settings.links} hasMfa={!!s.has_mfa} />);
+    return c.html(
+      <V.Home ctx={ctx(s)} services={visible} links={settings.links} hasMfa={!!s.has_mfa} confirmMfaUrl={loginUrl(portal('/'), true)} />,
+    );
   });
 
   // Why a service refused: not a member (request membership), or admins only
@@ -391,7 +395,8 @@ export function createApp({ cfg, db, settings, oidc, issuer, mail }: Deps) {
     const s = await session(c);
     const rd = returnUrl(c.req.query('rd'));
     const service = settings.serviceForHost(new URL(rd).hostname);
-    return c.html(<V.NeedsMfa ctx={ctx(s)} serviceName={service?.name ?? 'This service'} retryUrl={loginUrl(rd, true)} afterRetry={c.req.query('retried') === '1'} />);
+    // No service: confirming a newly added second factor from the overview (the portal itself)
+    return c.html(<V.NeedsMfa ctx={ctx(s)} serviceName={service?.name} retryUrl={loginUrl(rd, true)} afterRetry={c.req.query('retried') === '1'} />);
   });
 
   // ---- Membership requests
