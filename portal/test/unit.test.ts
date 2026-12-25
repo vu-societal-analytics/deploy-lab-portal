@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide, safeReturnUrl, sessionValid, stepUpValid } from '../src/authz.ts';
+import { decide, safeReturnUrl, sessionValid, stepUpValid, type MemberType } from '../src/authz.ts';
 import { parseServices, parseAdmins, parseRedirects, parseLinks, parseSpan, Settings, type Service } from '../src/settings.ts';
 import { renderCaddyfile } from '../src/caddy.ts';
 import { hasMfa, identityOf } from '../src/oidc.ts';
@@ -8,10 +8,10 @@ import { hasMfa, identityOf } from '../src/oidc.ts';
 const D = 'lab.example.org';
 const svc = (over: Partial<Service> = {}): Service => ({
   id: 'whisper', host: `whisper.${D}`, name: 'Whisper', description: '', upstream: '127.0.0.1:9000',
-  access: 'members', mfa: 'optional', show: true, ...over,
+  access: 'members', mfa: 'optional', apiPaths: [], web: true, show: true, ...over,
 });
 const ISS = 'https://id.example.org/realms/idp';
-const m = { isAdmin: (p: { sub: string }) => p.sub === 'admin', isMember: (p: { sub: string }) => p.sub === 'member' };
+const m = { isAdmin: (p: { sub: string }) => p.sub === 'admin', typeOf: (p: { sub: string }) => (p.sub === 'member' || p.sub === 'student' ? p.sub : null) as MemberType | null };
 const rules = { insecureDisable2fa: false };
 const who = (sub: string, over = {}) => ({ iss: ISS, sub, hasMfa: false, ...over });
 
@@ -20,6 +20,11 @@ test('access rules', () => {
   assert.equal(decide(svc(), who('member'), m, rules).result, 'allow');
   assert.equal(decide(svc(), who('admin'), m, rules).result, 'allow', 'admins are members');
   assert.equal(decide(svc(), who('other'), m, rules).result, 'not-member');
+  assert.equal(decide(svc(), who('student'), m, rules).result, 'members-only');
+  assert.equal(decide(svc({ access: 'students' }), who('student'), m, rules).result, 'allow');
+  assert.equal(decide(svc({ access: 'students' }), who('member'), m, rules).result, 'allow', 'lab members can use what students can');
+  assert.equal(decide(svc({ access: 'students' }), who('other'), m, rules).result, 'not-member');
+  assert.equal(decide(svc({ access: 'admins' }), who('student'), m, rules).result, 'not-admin');
   assert.equal(decide(svc({ access: 'admins' }), who('member'), m, rules).result, 'not-admin');
   assert.equal(decide(svc({ access: 'admins' }), who('admin'), m, rules).result, 'allow');
   assert.equal(decide(svc({ mfa: 'required' }), who('member'), m, rules).result, 'mfa');
@@ -43,7 +48,9 @@ test('services.yml', () => {
   assert.equal(s[0].host, `whisper.${D}`);
   assert.equal(s[0].access, 'members');
   assert.equal(parseServices('services:\n  a:\n    upstream: 127.0.0.1:1\n    access: public\n', D)[0].mfa, 'optional');
-  assert.throws(() => parseServices('services:\n  a:\n    upstream: 127.0.0.1:1\n', D), /set mfa/, 'mfa must be chosen');
+  assert.equal(parseServices('services:\n  a:\n    upstream: 127.0.0.1:1\n', D)[0].mfa, 'optional', 'a second factor only where a service asks for it');
+  const [model] = parseServices('services:\n  m:\n    upstream: 127.0.0.1:1\n    access: students\n    web: false\n    api: [/v1/systemone, /files/*]\n', D);
+  assert.deepEqual([model.apiPaths, model.web, model.maxUpload], [['/v1/systemone', '/files/*'], false, '1MB']);
   for (const bad of [
     'services:\n  Bad_Name:\n    upstream: 127.0.0.1:1\n    mfa: optional',
     'services:\n  a:\n    upstream: nope\n    mfa: optional',
@@ -52,6 +59,9 @@ test('services.yml', () => {
     'services:\n  a:\n    upstream: 127.0.0.1:1\n    mfa: sometimes',
     'services:\n  a:\n    upstream: 127.0.0.1:1\n    access: public\n    mfa: required',
     'services:\n  a:\n    upstream: 127.0.0.1:1\n    mfa: optional\n    api_bypass: [/api/*]', // removed: an app with its own login is public
+    'services:\n  a:\n    upstream: 127.0.0.1:1\n    web: false', // nothing to use it for
+    'services:\n  a:\n    upstream: 127.0.0.1:1\n    access: public\n    api: [/x]',
+    ...['x', '/a b', '/a/*/b', '/a*', '"/a\\n}"'].map((p) => `services:\n  a:\n    upstream: 127.0.0.1:1\n    api: [${p}]`),
     'services:\n  a:\n    upstream: "127.0.0.1:1\\n}\\nevil {"\n    mfa: optional',
   ]) assert.throws(() => parseServices(bad, D), undefined, bad);
 });
@@ -72,11 +82,18 @@ test('Caddyfile', () => {
   const f = renderCaddyfile(services, { labDomain: D, portalUpstream: '127.0.0.1:3000', acmeEmail: 'a@x.org' });
   assert.match(f, new RegExp(`^${D} \\{[\\s\\S]*respond @auth 404`, 'm'), 'the authorization endpoint is closed on the portal site');
   assert.match(f, /whisper\.lab\.example\.org \{\n\trequest_header -X-Auth-Request-Email\n\trequest_header -X-Auth-Request-User/);
-  assert.doesNotMatch(f, /Authorization/, 'no way around the lab login');
   assert.match(f, /forward_auth 127\.0\.0\.1:3000 \{\n\t\t\turi \/auth/);
   const open = f.slice(f.indexOf('open.lab'));
   assert.doesNotMatch(open, /forward_auth/, 'public: no lab login');
-  assert.match(f, /handle_errors 502 503 504 \{\n\t\t@page method GET\n\t\tredir @page https:\/\/lab\.example\.org\/unavailable\?service=whisper 302/, 'not running: the portal explains');
+  for (const site of [f.slice(f.indexOf('whisper.lab'), f.indexOf('open.lab')), open]) {
+    assert.match(site, /request_header Cookie `;\\s\*lab_session/, 'the login cookie never reaches a service');
+    assert.match(site, /request_header @key -Authorization/, 'and neither does an API key');
+    assert.ok(site.indexOf('request_header Cookie') < site.indexOf('reverse_proxy'));
+  }
+  assert.doesNotMatch(f, /header @key >/, 'no limits without an API');
+  const api = renderCaddyfile([svc({ apiPaths: ['/v1/*'] })], { labDomain: D, portalUpstream: '127.0.0.1:3000', acmeEmail: '' });
+  assert.match(api, /header @key >X-RateLimit-Remaining \{http\.request\.header\.X-RateLimit-Remaining\}/);
+  assert.match(f, /handle_errors 502 503 504 \{\n\t\t@page \{\n\t\t\tmethod GET\n\t\t\theader Accept \*text\/html\*\n\t\t\}\n\t\tredir @page https:\/\/lab\.example\.org\/unavailable\?service=whisper 302/, 'not running: the portal explains');
   assert.match(open, /handle_errors 502 503 504/, 'also for public services');
   assert.match(f, /\nimport \/etc\/caddy-local\/\*\.caddy\n$/, 'the admins\' own sites, last');
 });
@@ -235,6 +252,8 @@ test('a database of v0.1.0 (version 2): the sessions start over, everything else
     CREATE TABLE users (iss TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, email_verified INTEGER NOT NULL, name TEXT,
       first_login INTEGER NOT NULL, last_login INTEGER NOT NULL, PRIMARY KEY (iss, sub));
     CREATE TABLE members (iss TEXT NOT NULL, sub TEXT NOT NULL, added_by TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (iss, sub));
+    CREATE TABLE invitations (email TEXT PRIMARY KEY, name TEXT NOT NULL, added_by TEXT NOT NULL, added_at INTEGER NOT NULL);
+    CREATE TABLE logins (state TEXT PRIMARY KEY);
     CREATE TABLE sessions (id TEXT PRIMARY KEY, iss TEXT NOT NULL, sub TEXT NOT NULL, sid TEXT, email TEXT NOT NULL,
       email_verified INTEGER NOT NULL, has_mfa INTEGER NOT NULL, auth_at INTEGER NOT NULL, id_token TEXT NOT NULL,
       created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
@@ -250,7 +269,7 @@ test('a database of v0.1.0 (version 2): the sessions start over, everything else
   assert.equal(db.getSession('h'), undefined, 'the old sessions are gone');
   db.insertSession({ id: 'n', iss: 'i', sub: 's', email: 'a@x.org', email_verified: 1, has_mfa: 0, auth_at: 0, step_up_at: 0, id_token: 't', refresh_token: 'r', checked_at: 0, created_at: 0, last_seen: 0 });
   assert.equal(db.getSession('n')?.refresh_token, 'r', 'new sessions work');
-  assert.doesNotThrow(() => new Db(file), 'and it opens again as version 3');
+  assert.doesNotThrow(() => new Db(file), 'and it opens again');
 });
 
 test('links to sites elsewhere, and icons', () => {

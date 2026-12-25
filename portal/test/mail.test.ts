@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Db } from '../src/db.ts';
+import { Db, MEMBER } from '../src/db.ts';
 import { Mail } from '../src/mail.ts';
 
 test('admin notifications: at most one per hour, the rest bundled; a daily reminder', async () => {
@@ -29,8 +29,8 @@ test('admin notifications: at most one per hour, the rest bundled; a daily remin
   assert.equal(sent.length, 3, 'the daily reminder while requests are pending');
   await mail.tick(evening);
   assert.equal(sent.length, 3, 'only once a day');
-  await mail.welcome('a@x.org', 'A');
+  await mail.welcome('a@x.org', 'A', MEMBER);
   assert.deepEqual(sent[3].to, ['a@x.org']);
-  await mail.invitation('c@x.org', 'C');
+  await mail.invitation('c@x.org', 'C', MEMBER);
   assert.deepEqual(sent[4], { to: ['c@x.org'], subject: 'Invitation to the Lab' });
 });

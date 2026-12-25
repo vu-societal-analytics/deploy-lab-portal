@@ -68,8 +68,9 @@ const backup = () => {
 backup();
 setInterval(() => {
   const longest = settings.longestSession({ idle: cfg.sessionIdle, max: cfg.sessionMax });
-  // Expired sessions: also end them at the provider, so its list of sessions (the account console) matches
-  for (const token of db.purgeSessions(longest.idle, longest.max)) void oidc?.revoke(token);
+  // Expired sessions are not revoked at the provider: that would also end the browser's sign-in session there
+  // (see revoke in oidc.ts). The provider's own limits for this client end them.
+  db.purge(longest.idle, longest.max);
   backup();
 }, 3600_000).unref();
 setInterval(() => {
