@@ -110,7 +110,8 @@ export class Oidc {
       emailVerified,
       name,
       hasMfa: hasMfa(claims, this.cfg.mfaClaim),
-      authAt: typeof claims.auth_time === 'number' ? claims.auth_time : Math.floor(Date.now() / 1000),
+      // Without auth_time nobody knows when the login was: then it never counts as recent
+      authAt: typeof claims.auth_time === 'number' ? claims.auth_time : 0,
       idToken: tokens.id_token!,
       refreshToken: offline ? tokens.refresh_token! : '',
       refreshExpiresIn: offline && typeof tokens.refresh_expires_in === 'number' ? tokens.refresh_expires_in : 0,

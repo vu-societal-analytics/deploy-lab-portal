@@ -69,7 +69,8 @@ AnnoTinder. The email address is stored too (updated at every sign-in), for emai
   admins) on the request form and on their **Profile** page (the user menu, top right), which also shows
   their account ID.
 - **Services receive** `X-Auth-Request-User` (the account ID: use this to recognize people) and
-  `X-Auth-Request-Email`. Caddy removes both from incoming requests, so they can't be forged.
+  `X-Auth-Request-Email` (only when the provider verified the address). Caddy removes both from incoming requests, so
+  they can't be forged. A service must refuse requests without `X-Auth-Request-User`.
 
 ### Access rules
 
@@ -285,7 +286,7 @@ Linux only (it uses Docker's host network), and ports 80, 443, 1025, 3000, 8025 
 
 ```bash
 cd test/e2e
-npm install && npx playwright install chromium   # once
+npm ci && npx playwright install chromium   # once
 ./run.sh
 ```
 

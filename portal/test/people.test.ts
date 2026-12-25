@@ -168,3 +168,68 @@ test('a database of v0.2.0 (version 4): everyone stays, as lab members, and sign
   assert.equal(db.takeLogin('s')?.stage, 'offline');
   assert.doesNotThrow(() => new Db(file), 'and it opens again');
 });
+
+// What the security review of this version found
+test('an address that is not verified: never joins the lab by it, and no service receives it', async () => {
+  const { app, signIn, post, page, db, id, sent } = devPortal(SERVICES);
+  const boss = await signIn('boss@x.org');
+  const s = await signIn('s@x.org');
+  db.addMember(id('s@x.org'), 'test', { type: 'student', course: null, ends_at: endOfDay(inDays(30))!, plan: null });
+  const auth = () => app.request('/auth', { headers: { ...s, 'X-Forwarded-Host': 'course.localhost', 'X-Forwarded-Uri': '/' } });
+  assert.equal((await auth()).headers.get('X-Auth-Request-Email'), 's@x.org');
+
+  // A student who types the professor's address at the provider
+  db.updateUser(id('s@x.org'), 'prof@x.org', false);
+  assert.equal((await auth()).status, 200);
+  assert.equal((await auth()).headers.get('X-Auth-Request-User'), 's@x.org');
+  assert.equal((await auth()).headers.get('X-Auth-Request-Email'), null);
+  const invited = await post(boss, '/admin/invitations', { email: 'prof@x.org', name: 'Prof', type: 'member' });
+  assert.match(invited.headers.get('location')!, /note=invited/);
+  assert.equal(db.typeOf(id('s@x.org')), 'student');
+  assert.equal(sent.at(-1)!.to[0], 'prof@x.org');
+
+  // The same after requesting membership
+  const r = await signIn('r@x.org');
+  await post(r, '/request', { name: 'R', message: 'please' });
+  db.updateUser(id('r@x.org'), 'dean@x.org', false);
+  assert.match(await page(boss, '/admin'), /not verified: changed since the request/);
+  const request = db.pendingRequests()[0];
+  assert.match((await post(boss, `/admin/requests/${request.id}/approve`)).headers.get('location')!, /note=not-verified/);
+  assert.equal(db.isMember(id('r@x.org')), false);
+  db.updateUser(id('r@x.org'), 'dean@x.org', true);
+  await post(boss, `/admin/requests/${request.id}/approve`);
+  assert.equal(db.isMember(id('r@x.org')), true);
+});
+
+test('a large request is refused before it is read into memory', async () => {
+  const { app } = devPortal(SERVICES);
+  const large = (path: string) => {
+    let sent = 0;
+    const body = new ReadableStream({
+      pull(controller) {
+        if (sent >= 50) return controller.close();
+        sent++;
+        controller.enqueue(new Uint8Array(1024 * 1024).fill(97));
+      },
+    });
+    const request = new Request(`http://localhost:3000${path}`, {
+      method: 'POST', body, duplex: 'half', headers: { Origin: 'http://localhost:3000', 'Content-Type': 'application/x-www-form-urlencoded' },
+    } as RequestInit);
+    return Promise.resolve(app.request(request)).then((res) => ({ status: res.status, megabytes: sent }));
+  };
+  for (const path of ['/admin/members/person', '/login', '/profile', '/request']) {
+    const { status, megabytes } = await large(path);
+    assert.ok(megabytes < 5, `${path}: read ${megabytes} MB, status ${status}`);
+  }
+});
+
+test('hidden services and services for admins are not named to others', async () => {
+  const { page, signIn, db, id } = devPortal(SERVICES);
+  const a = await signIn('a@x.org');
+  for (const h of [{}, a]) for (const service of ['hidden', 'tool']) assert.doesNotMatch(await page(h, `/unavailable?service=${service}`), /Hidden thing|Admin tool/);
+  assert.match(await page({}, '/unavailable?service=course'), /Course tool/);
+  db.addMember(id('a@x.org'), 'test');
+  assert.match(await page(a, '/unavailable?service=hidden'), /Hidden thing/);
+  assert.doesNotMatch(await page(a, '/unavailable?service=tool'), /Admin tool/);
+  assert.match(await page(await signIn('boss@x.org'), '/unavailable?service=tool'), /Admin tool/);
+});

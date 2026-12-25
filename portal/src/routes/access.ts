@@ -9,7 +9,7 @@ import { RateLimiter } from '../limits.js';
 import type { Service } from '../settings.js';
 
 export function accessRoutes(portal: Portal) {
-  const { cfg, db, settings, membership, rules, session, loginUrl, url } = portal;
+  const { cfg, db, settings, membership, rules, session, loginUrl, url, verified } = portal;
   const limiter = new RateLimiter(db);
   const app = new Hono();
 
@@ -19,9 +19,10 @@ export function accessRoutes(portal: Portal) {
     return c.json({ error: { type, message } }, status);
   };
 
-  const allow = (c: Context, who: { sub: string; email: string }) => {
+  const allow = (c: Context, who: { sub: string; email: string; email_verified: number }) => {
     c.header('X-Auth-Request-User', who.sub);
-    c.header('X-Auth-Request-Email', who.email);
+    // An address that isn't verified may be someone else's: the service then only gets the account ID
+    if (verified(who)) c.header('X-Auth-Request-Email', who.email);
     return c.body(null, 200);
   };
 

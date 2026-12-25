@@ -11,6 +11,7 @@ export const ADMIN_NOTES = [
   'updated',
   'already-member',
   'no-end',
+  'not-verified',
   'saved',
   'invalid',
   'batch',
@@ -33,6 +34,7 @@ function noteText(note: AdminNote, email = ''): string {
     updated: `${email} was in the lab as a student: changed to what you chose now.`,
     'already-member': `${email} is already a lab member.`,
     'no-end': 'Give an end date in the future: a student always has one.',
+    'not-verified': `${email} is not verified, so it may be someone else's address. They can verify it in their account settings and sign in again.`,
     saved: 'Saved.',
     invalid: 'Give an email address and a name (a list: at most 1000 lines).',
     batch: '',
@@ -178,6 +180,7 @@ export function AdminRequests(props: { frame: AdminFrame; requests: RequestRow[]
               <strong>{r.name}</strong>
               <br />
               {r.email}
+              {!r.email_verified && <strong> (not verified: changed since the request)</strong>}
               {affiliation(r) && (
                 <>
                   <br />

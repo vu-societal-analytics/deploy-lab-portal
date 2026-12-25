@@ -70,6 +70,7 @@ export type InvitationRow = Place & { email: string; name: string; added_by: str
 export type RequestRow = Id & {
   id: number;
   email: string;
+  email_verified: number;
   institution: string | null;
   department: string | null;
   name: string;
@@ -371,8 +372,9 @@ export class Db {
     const rows = this.db.prepare(`SELECT course FROM members WHERE course IS NOT NULL UNION SELECT course FROM invitations WHERE course IS NOT NULL ORDER BY course`).all();
     return rows.map((r) => String(r.course));
   }
-  memberByEmail(email: string): MemberRow | undefined {
-    return this.db.prepare(`${this.memberSelect} WHERE u.email = ?`).get(email) as MemberRow | undefined;
+  /** The person in the lab with this address, verified: anyone could have typed an address that isn't */
+  memberByVerifiedEmail(email: string): MemberRow | undefined {
+    return this.db.prepare(`${this.memberSelect} WHERE u.email = ? AND u.email_verified = 1 ORDER BY u.last_login DESC LIMIT 1`).get(email) as MemberRow | undefined;
   }
   private page<T>(total: number, page: number, rows: (offset: number) => T[]): Page<T> {
     const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -414,7 +416,7 @@ export class Db {
   }
 
   // ---- Membership requests
-  private requestSelect = `SELECT r.*, u.email, u.institution, u.department FROM requests r JOIN users u USING (iss, sub)`;
+  private requestSelect = `SELECT r.*, u.email, u.email_verified, u.institution, u.department FROM requests r JOIN users u USING (iss, sub)`;
   /** The person's most recent request */
   lastRequestOf(id: Id): RequestRow | undefined {
     return this.db.prepare(`${this.requestSelect} WHERE r.iss = ? AND r.sub = ? ORDER BY r.id DESC LIMIT 1`).get(id.iss, id.sub) as

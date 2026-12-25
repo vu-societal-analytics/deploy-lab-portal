@@ -96,7 +96,7 @@ function echo(name, port) {
   http
     .createServer((req, res) => {
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ service: name, path: req.url, user: req.headers['x-auth-request-user'] ?? null, email: req.headers['x-auth-request-email'] ?? null, cookie: req.headers.cookie ?? null, authorization: req.headers.authorization ?? null }));
+      res.end(JSON.stringify({ service: name, path: req.url, user: req.headers['x-auth-request-user'] ?? null, email: req.headers['x-auth-request-email'] ?? null, cookie: req.headers.cookie ?? null, authorization: req.headers.authorization ?? null, auth: Object.keys(req.headers).filter((h) => /^x.auth/.test(h)).sort() }));
     })
     .listen(port, '127.0.0.1')
     .unref();
@@ -358,10 +358,16 @@ setTimeout(() => {
     check('... with what is left of the limit in the answer', /x-ratelimit-limit: 3\r?\n/i.test(first.body) && /x-ratelimit-remaining: 2\r?\n/i.test(first.body), first.body);
     check('... only on the API paths', (await api('/admin')).status === 403);
     check('without a key: 401, as JSON', (await api('/v1/systemone', null, post)).status === 401);
-    await api('/v1/systemone', key, post);
+    const withHeaders = (...headers) => curl('https://decide.lab.test/v1/systemone', ['--http1.1', ...[`Authorization: Bearer ${key}`, ...headers].flatMap((h) => ['-H', h])]);
+    const spelled = await withHeaders('X-Auth-Request-User: me', 'X_Auth_Request_User: me', 'X-Auth_Request-Email: me', 'X-Auth-Request_User: me');
+    check('forged identity headers do not reach a service, however they are spelled', spelled.status === 200 && JSON.parse(spelled.body).auth.join() === 'x-auth-request-email,x-auth-request-user', spelled.body);
     await api('/v1/systemone', key, post);
     const over = await api('/v1/systemone', key, post);
     check('over the limit: 429, with Retry-After', over.status === 429 && /retry-after: \d+\r?\n/i.test(over.body) && over.body.includes('rate_limit_exceeded'), over.body);
+    const dropped = await withHeaders('Connection: close, X-Auth-Request-User');
+    check('the identity cannot be left out (Connection header)', dropped.status === 400, `${dropped.status} ${dropped.body}`);
+    const flood = await curl(`${PORTAL}/admin/members/person`, ['-X', 'POST', '-H', `Origin: ${PORTAL}`, '--data-binary', `@${WORK}/large.json`]);
+    check('the portal refuses a large form', flood.status === 413, String(flood.status));
     const large = await curl('https://decide.lab.test/v1/systemone', ['-X', 'POST', '-H', `Authorization: Bearer ${key}`, '-H', 'Content-Type: application/json', '--data-binary', `@${WORK}/large.json`]);
     check('a request that is too large is refused', [413, 429, 502].includes(large.status), String(large.status));
     await batchUser.goto(`${PORTAL}/api-keys`);

@@ -5,6 +5,9 @@ import type { Redirect, Service } from './settings.js';
 /** Headers the portal sets for the services: always removed from incoming requests, so they can't be forged. */
 export const AUTH_HEADERS = ['X-Auth-Request-Email', 'X-Auth-Request-User'];
 
+/** The same headers spelled with an underscore: some servers read - and _ as the same character */
+const LOOKALIKES = ['X_Auth*', 'X-Auth_*', 'X-Auth-Request_*'];
+
 /** The limits of an API key, from the portal's answer to forward_auth: Caddy adds them to the service's answer */
 export const LIMIT_HEADERS = ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'];
 
@@ -44,17 +47,21 @@ export function renderCaddyfile(services: Service[], o: CaddyOptions, redirects:
   out.push(`\t# The authorization endpoint is only for Caddy itself`);
   out.push(`\t@auth path /auth /auth/*`);
   out.push(`\trespond @auth 404`);
+  out.push(`\trequest_body {`, `\t\tmax_size 1MB`, `\t}`);
   out.push(`\treverse_proxy ${o.portalUpstream}`);
   out.push(`}`);
   for (const s of services) {
     out.push('');
     out.push(`# ${s.name}: ${s.access === 'public' ? 'no lab login' : `lab login (${s.access}, second factor ${s.mfa})`}`);
     out.push(`${s.host} {`);
-    for (const h of [...AUTH_HEADERS, ...LIMIT_HEADERS]) out.push(`\trequest_header -${h}`);
+    for (const h of [...AUTH_HEADERS, ...LOOKALIKES, ...LIMIT_HEADERS]) out.push(`\trequest_header -${h}`);
     if (s.maxUpload) out.push(`\trequest_body {`, `\t\tmax_size ${s.maxUpload}`, `\t}`);
     out.push(`\t@key header_regexp Authorization (?i)^bearer\\s+lab_`);
     // route: in this order (Caddy otherwise sorts the directives itself)
+    // A proxy drops the headers that Connection names: with it, a visitor could reach the service without an identity
+    out.push(`\t@drops header_regexp Connection (?i)x-auth-request`);
     out.push(`\troute {`);
+    out.push(`\t\trespond @drops 400`);
     if (s.access !== 'public') {
       const api = s.apiPaths.length > 0;
       out.push(`\t\tforward_auth ${o.portalUpstream} {`);

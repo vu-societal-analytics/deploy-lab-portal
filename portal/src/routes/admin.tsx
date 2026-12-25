@@ -16,7 +16,7 @@ export function endOfDay(value: string): number | undefined {
 }
 
 export function adminRoutes(portal: Portal) {
-  const { cfg, db, settings, mail, url, loginUrl, session, revoke, isAdmin, adminName, recentLogin, view, allAdminEmails } = portal;
+  const { cfg, db, settings, mail, url, loginUrl, session, revoke, isAdmin, adminName, recentLogin, verified, view, allAdminEmails } = portal;
   const app = new Hono();
 
   async function admin(c: Context): Promise<SessionRow | Response> {
@@ -119,10 +119,10 @@ export function adminRoutes(portal: Portal) {
     );
   });
   app.post('/admin/members/person', async (c) => {
+    const s = await adminChange(c, '/admin/members');
+    if (s instanceof Response) return s;
     const body = await c.req.parseBody();
     const id = { iss: String(body.iss ?? ''), sub: String(body.sub ?? '') };
-    const s = await adminChange(c, personUrl(id));
-    if (s instanceof Response) return s;
     const member = db.member(id);
     if (!member) return c.redirect('/admin/members', 302);
     const plan = settings.plans.some((p) => p.id === body.plan) ? String(body.plan) : null;
@@ -152,6 +152,8 @@ export function adminRoutes(portal: Portal) {
     const request = db.getRequest(Number(c.req.param('id')));
     const decision = c.req.param('decision');
     if (!request || request.status !== 'pending' || !['approve', 'reject'].includes(decision)) return done(c, '/admin');
+    // The address changed since the request, and the new one isn't verified: it may be someone else's
+    if (decision === 'approve' && !verified(request)) return done(c, '/admin', 'not-verified', request.email);
     const place = decision === 'approve' ? placeFrom(await c.req.parseBody()) : MEMBER;
     if (place === 'no-end') return done(c, '/admin', 'no-end');
     const by = adminName(s);
@@ -174,7 +176,7 @@ export function adminRoutes(portal: Portal) {
    *  otherwise the invitation waits for their first sign-in. A student who is invited again gets the new course and
    *  end date; a lab member stays a lab member. Emails only when sendEmail. */
   async function invite(email: string, name: string, place: Place, by: string, sendEmail: boolean): Promise<Invited> {
-    const known = db.memberByEmail(email);
+    const known = db.memberByVerifiedEmail(email);
     if (known && (known.type === 'member' || db.isAdmin(known))) return 'already-member';
     if (known) {
       const active = db.isMember(known);

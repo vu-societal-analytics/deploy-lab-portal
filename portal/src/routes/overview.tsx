@@ -14,7 +14,7 @@ import { profileField } from './account.js';
 const REQUEST_AGAIN_AFTER = 7 * 24 * 3600;
 
 export function overviewRoutes(portal: Portal) {
-  const { db, settings, mail, url, loginUrl, session, isAdmin, kind, verified, view } = portal;
+  const { db, settings, mail, url, loginUrl, session, isAdmin, kind, verified, serviceName, view } = portal;
   const app = new Hono();
 
   const rejectedLately = (s: SessionRow) => {
@@ -23,7 +23,7 @@ export function overviewRoutes(portal: Portal) {
   };
 
   /** The overview, for everyone: also before signing in, with what is needed for each service */
-  function overview(s: SessionRow | null, serviceName?: string) {
+  function overview(s: SessionRow | null, wanted?: string) {
     const visitor = { signedIn: !!s, kind: s ? kind(s) : null };
     const services = settings.services.filter((sv) => sv.show && (sv.access !== 'admins' || (s && isAdmin(s))));
     const links = settings.links.filter((l) => l.show === 'everyone' || visitor.kind);
@@ -38,7 +38,7 @@ export function overviewRoutes(portal: Portal) {
             verified={verified(s)}
             pending={last?.status === 'pending' ? last : undefined}
             rejected={rejectedLately(s)}
-            serviceName={serviceName}
+            serviceName={wanted}
             endedAt={db.placeOf(idOf(s))?.ends_at ?? undefined}
             name={user?.name ?? ''}
             institution={user?.institution ?? ''}
@@ -56,7 +56,7 @@ export function overviewRoutes(portal: Portal) {
     const s = await session(c);
     if (!s) return c.redirect(loginUrl(url('/')), 302);
     const service = settings.services.find((sv) => sv.id === c.req.query('service'));
-    const name = service?.name ?? 'This service';
+    const name = serviceName(service, s) ?? 'This service';
     if (!kind(s)) return c.html(overview(s, name), 403);
     return c.html(
       <Message ctx={view(s)} title="No access">
@@ -70,8 +70,9 @@ export function overviewRoutes(portal: Portal) {
   // A service that isn't running (Caddy sends browsers here when it can't connect to it)
   app.get('/unavailable', async (c) => {
     const service = settings.services.find((sv) => sv.id === c.req.query('service'));
+    const s = await session(c);
     return c.html(
-      <Unavailable ctx={view(await session(c))} serviceName={service?.name ?? 'This service'} url={service ? `https://${service.host}/` : undefined} />,
+      <Unavailable ctx={view(s)} serviceName={serviceName(service, s) ?? 'This service'} url={service ? `https://${service.host}/` : undefined} />,
       503,
     );
   });

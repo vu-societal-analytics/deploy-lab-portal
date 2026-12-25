@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The end-to-end test: starts Keycloak, a mail catcher, the portal and Caddy (compose.yml), runs the
 # browser test (e2e.cjs), and stops everything. Needs Docker, Node and Playwright with Chromium
-# (npm install && npx playwright install chromium, in this folder).
+# (npm ci && npx playwright install chromium, in this folder).
 #   ./run.sh            build the portal image and run the test
 #   KEEP=1 ./run.sh     leave everything running afterwards (stop with: docker compose down)
 set -euo pipefail

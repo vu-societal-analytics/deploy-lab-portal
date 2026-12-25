@@ -8,7 +8,7 @@ import { NeedsMfa, ProfilePage, TwoFactorPage, type SetupResult } from '../views
 export const profileField = (v: unknown) => String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, 200);
 
 export function accountRoutes(portal: Portal) {
-  const { cfg, db, settings, url, returnUrl, loginUrl, session, view } = portal;
+  const { cfg, db, settings, url, returnUrl, loginUrl, session, serviceName, view } = portal;
   const app = new Hono();
 
   app.get('/profile', async (c) => {
@@ -53,7 +53,8 @@ export function accountRoutes(portal: Portal) {
   app.get('/mfa', async (c) => {
     const rd = returnUrl(c.req.query('rd'));
     const service = settings.serviceForHost(new URL(rd).hostname);
-    return c.html(<NeedsMfa ctx={view(await session(c))} serviceName={service?.name} retryUrl={loginUrl(rd, 'mfa')} afterRetry={c.req.query('retried') === '1'} />);
+    const s = await session(c);
+    return c.html(<NeedsMfa ctx={view(s)} serviceName={serviceName(service, s)} retryUrl={loginUrl(rd, 'mfa')} afterRetry={c.req.query('retried') === '1'} />);
   });
 
   return app;

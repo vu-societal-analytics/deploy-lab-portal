@@ -8,7 +8,7 @@ import type { Config } from './config.js';
 import type { Db, Id, SessionRow } from './db.js';
 import type { Mail } from './mail.js';
 import type { Oidc } from './oidc.js';
-import type { SessionLimits, Settings } from './settings.js';
+import type { Service, SessionLimits, Settings } from './settings.js';
 import type { Ctx } from './views/layout.js';
 
 export const SESSION_COOKIE = 'lab_session';
@@ -108,6 +108,10 @@ export function createPortal(deps: Deps) {
   const kind = (s: SessionRow): MemberType | null => kindOf(personOf(s), membership);
   /** Requests and invitations need an address the provider verified (otherwise anyone could claim one) */
   const verified = (s: { email_verified: number }) => !!s.email_verified || cfg.insecureDisableEmailVerification;
+  /** The name of a service, for a page that anyone can open: services for admins, and services that aren't listed
+   *  (show: false), are only named to people who may know of them */
+  const serviceName = (service: Service | undefined, s: SessionRow | null) =>
+    service && (service.access === 'admins' ? s && isAdmin(s) : service.show || (s && kind(s))) ? service.name : undefined;
   /** How an admin appears in the log and in emails: their name, or else their email address */
   const adminName = (s: SessionRow) => db.getUser(idOf(s))?.name || s.email;
   /** A login of at most AUTH_STEP_UP_MAX_AGE ago, and at most AUTH_STEP_UP_IDLE since the login or the last sensitive
@@ -168,6 +172,6 @@ export function createPortal(deps: Deps) {
 
   return {
     ...deps, membership, rules, defaults, url, returnUrl, loginUrl, session, revoke,
-    isAdmin, kind, verified, adminName, recentLogin, view, allAdminEmails, joinByInvitations,
+    isAdmin, kind, verified, serviceName, adminName, recentLogin, view, allAdminEmails, joinByInvitations,
   };
 }
