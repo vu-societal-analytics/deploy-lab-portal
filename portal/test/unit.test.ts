@@ -81,6 +81,7 @@ test('Caddyfile', () => {
   const services = parseServices(`services:\n  whisper:\n    upstream: 127.0.0.1:9000\n    mfa: optional\n    timeout: 300s\n  open:\n    upstream: 127.0.0.1:9001\n    access: public\n`, D);
   const f = renderCaddyfile(services, { labDomain: D, portalUpstream: '127.0.0.1:3000', acmeEmail: 'a@x.org' });
   assert.match(f, new RegExp(`^${D} \\{[\\s\\S]*respond @auth 404`, 'm'), 'the authorization endpoint is closed on the portal site');
+  assert.match(f, /@large header_regexp Content-Length \^\[0-9\]\{7,\}\$\n\trespond @large 413/, 'the portal: no large forms');
   assert.match(f, /whisper\.lab\.example\.org \{\n\trequest_header -X-Auth-Request-Email\n\trequest_header -X-Auth-Request-User/);
   assert.match(f, /forward_auth 127\.0\.0\.1:3000 \{\n\t\t\turi \/auth/);
   const open = f.slice(f.indexOf('open.lab'));

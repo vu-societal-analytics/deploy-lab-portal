@@ -47,6 +47,10 @@ export function renderCaddyfile(services: Service[], o: CaddyOptions, redirects:
   out.push(`\t# The authorization endpoint is only for Caddy itself`);
   out.push(`\t@auth path /auth /auth/*`);
   out.push(`\trespond @auth 404`);
+  // No form is larger than 1 MB. Caddy refuses it by the announced size: when the portal refuses while Caddy is still
+  // passing it on, the visitor can get a broken connection instead of the 413. max_size: when no size is announced
+  out.push(`\t@large header_regexp Content-Length ^[0-9]{7,}$`);
+  out.push(`\trespond @large 413`);
   out.push(`\trequest_body {`, `\t\tmax_size 1MB`, `\t}`);
   out.push(`\treverse_proxy ${o.portalUpstream}`);
   out.push(`}`);

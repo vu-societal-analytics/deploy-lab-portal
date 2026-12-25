@@ -62,7 +62,14 @@ async function nextCodePeriod() {
  *  test services run in this process, and must be able to answer. */
 async function curl(url, args = []) {
   const host = new URL(url).hostname;
-  const { stdout: out } = await execFile('curl', ['-sk', '-m', '10', '--noproxy', '*', '--resolve', `${host}:443:127.0.0.1`, '-o', '-', '-w', '\n%{http_code} %{redirect_url}', ...args, url]);
+  const out = await execFile('curl', ['-sk', '-m', '10', '--noproxy', '*', '--resolve', `${host}:443:127.0.0.1`, '-o', '-', '-w', '\n%{http_code} %{redirect_url}', ...args, url])
+    .then((r) => r.stdout)
+    // A refusal can arrive while curl is still sending a large body: it then has the answer, but exits with an error
+    // (92: HTTP/2 stream reset, 55 and 56: connection closed)
+    .catch((e) => {
+      if ([55, 56, 92].includes(e.code) && /\n[1-5]\d\d /.test(e.stdout)) return e.stdout;
+      throw e;
+    });
   const lines = out.split('\n');
   const [status, location] = lines.pop().split(' ');
   return { status: Number(status), location, body: lines.join('\n') };
