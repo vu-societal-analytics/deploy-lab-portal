@@ -35,6 +35,22 @@ function mfaClaim(): MfaClaim {
   return { claim, value };
 }
 
+/** Direct links to setting up a second factor, as the names of Keycloak's "application initiated actions". On by
+ *  default when the provider looks like Keycloak (/realms/ in its address); "none" turns one off. Without them, the
+ *  portal links to the provider's account page. */
+export type SetupMethod = 'passkey' | 'app';
+function setupActions(issuer: string): Partial<Record<SetupMethod, string>> {
+  const keycloak = issuer.includes('/realms/');
+  const action = (name: string, fallback: string) => {
+    const value = env(name, keycloak ? fallback : 'none');
+    return value === 'none' ? undefined : value;
+  };
+  return {
+    passkey: action('OIDC_SETUP_PASSKEY_ACTION', 'webauthn-register-passwordless'),
+    app: action('OIDC_SETUP_APP_ACTION', 'CONFIGURE_TOTP'),
+  };
+}
+
 /** Addresses that only this computer can reach: the only ones allowed in development mode */
 const LOCAL = ['127.0.0.1', 'localhost', '::1'];
 
@@ -125,6 +141,10 @@ export function loadConfig() {
       : null,
     /** The daily reminder about pending requests, as HH:MM (server time) */
     reminderTime: env('REMINDER_TIME', '16:00'),
+    /** Shown next to the sign-in button: which accounts people can use (depends on the provider) */
+    signInHint: env('SIGN_IN_HINT', ''),
+    /** Keycloak's actions for setting up a second factor (kc_action), so the portal can link straight to them */
+    setupActions: setupActions(devMode ? '' : env('OIDC_HOST')),
     labName: env('LAB_NAME', 'Societal Analytics Lab'),
     /** The realm lets people create an account themselves (then they request membership here) */
     registrationOpen: flag('REGISTRATION_OPEN'),

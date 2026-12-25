@@ -65,27 +65,32 @@ export class Oidc {
     return `${this.cfg.portalUrl}/callback`;
   }
 
-  /** The URL to send the user to; maxAge 0 asks for a fresh login (with the second factor, if the user has one).
-   *  A fresh login also sends prompt=login: Keycloak skips max_age=0 within the second of the last login. */
-  async start(maxAge?: number) {
+  /** The URL to send the user to.
+   *  fresh: asks for a new login (with the second factor, if the user has one). This also sends prompt=login:
+   *    Keycloak skips max_age=0 within the second of the last login.
+   *  offline: asks for an offline token (the session check).
+   *  silent: without any page, only when the user is signed in at the provider.
+   *  action: a Keycloak action, such as setting up a second factor. */
+  async start(options: { fresh?: boolean; offline?: boolean; silent?: boolean; action?: string } = {}) {
     const verifier = client.randomPKCECodeVerifier();
     const state = client.randomState();
     const nonce = client.randomNonce();
     const params: Record<string, string> = {
       redirect_uri: this.redirectUri,
-      scope: this.cfg.sessionCheck ? 'openid email profile offline_access' : 'openid email profile',
+      scope: options.offline ? 'openid email profile offline_access' : 'openid email profile',
       code_challenge: await client.calculatePKCECodeChallenge(verifier),
       code_challenge_method: 'S256',
       state,
       nonce,
     };
-    if (maxAge !== undefined) params.max_age = String(maxAge);
-    if (maxAge === 0) params.prompt = 'login';
+    if (options.fresh) Object.assign(params, { max_age: '0', prompt: 'login' });
+    if (options.silent) params.prompt = 'none';
+    if (options.action) params.kc_action = options.action;
     return { url: client.buildAuthorizationUrl(this.config, params).toString(), state, nonce, verifier };
   }
 
   /** Exchanges the code; openid-client checks state, nonce, PKCE, issuer, audience and the signature. */
-  async finish(callbackPath: string, expected: { state: string; nonce: string; verifier: string }): Promise<LoginResult> {
+  async finish(callbackPath: string, expected: { state: string; nonce: string; verifier: string }, offline = false): Promise<LoginResult> {
     const tokens = await client.authorizationCodeGrant(this.config, new URL(callbackPath, this.cfg.portalUrl), {
       pkceCodeVerifier: expected.verifier,
       expectedState: expected.state,
@@ -96,7 +101,7 @@ export class Oidc {
     if (!claims) throw new Error('No ID token');
     const { email, emailVerified, name } = identityOf(claims);
     if (!email) throw new Error('The ID token has no email address (scope email)');
-    if (this.cfg.sessionCheck && !tokens.refresh_token)
+    if (offline && !tokens.refresh_token)
       throw new Error('The provider gave no refresh token: allow the scope offline_access for this client, or set OIDC_SESSION_CHECK=false');
     return {
       iss: claims.iss,
@@ -105,10 +110,11 @@ export class Oidc {
       emailVerified,
       name,
       hasMfa: hasMfa(claims, this.cfg.mfaClaim),
-      authAt: typeof claims.auth_time === 'number' ? claims.auth_time : Math.floor(Date.now() / 1000),
+      // Without auth_time nobody knows when the login was: then it never counts as recent
+      authAt: typeof claims.auth_time === 'number' ? claims.auth_time : 0,
       idToken: tokens.id_token!,
-      refreshToken: this.cfg.sessionCheck ? tokens.refresh_token! : '',
-      refreshExpiresIn: typeof tokens.refresh_expires_in === 'number' ? tokens.refresh_expires_in : 0,
+      refreshToken: offline ? tokens.refresh_token! : '',
+      refreshExpiresIn: offline && typeof tokens.refresh_expires_in === 'number' ? tokens.refresh_expires_in : 0,
     };
   }
 
@@ -126,7 +132,9 @@ export class Oidc {
     }
   }
 
-  /** Ends the provider's offline session of this sign-in (at sign-out). Best effort: errors are only logged. */
+  /** Ends the provider's offline session of this sign-in, at a sign-out or when someone is removed. Not when a portal
+   *  session merely expires or is replaced: Keycloak then also ends the browser's sign-in session it came from, and
+   *  every other sign-in to the portal from that session. Best effort: errors are only logged. */
   async revoke(refreshToken: string) {
     if (!refreshToken) return;
     try {

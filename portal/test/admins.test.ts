@@ -6,40 +6,12 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { configWith } from './helpers.ts';
-import { createApp, DEV_ISSUER } from '../src/app.tsx';
+import { devPortal } from './helpers.ts';
+import { DEV_ISSUER } from '../src/app.tsx';
 import { Db, PAGE_SIZE } from '../src/db.ts';
-import { Settings } from '../src/settings.ts';
-import { Mail } from '../src/mail.ts';
 import { checkAdmins, migrateAdminsFile } from '../src/admins.ts';
 
-/** The portal in development mode (sign in as anyone; with mfa=on, admin changes are allowed at once) */
-function setup(vars: Record<string, string> = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'portal-admins-'));
-  writeFileSync(join(dir, 'services.yml'), 'services: {}\n');
-  const cfg = configWith({ AUTH_DEV_MODE: 'true', SERVICES_FILE: join(dir, 'services.yml'), ADMIN_EMAIL: 'boss@x.org', ...vars });
-  const db = new Db(':memory:');
-  const sent: { to: string[]; subject: string }[] = [];
-  const mail = new Mail(cfg, db, () => db.notifiedAdminEmails());
-  (mail as any).send = async (to: string[], subject: string) => void sent.push({ to, subject });
-  const app = createApp({ cfg, db, settings: new Settings(cfg.servicesFile, cfg.labDomain), issuer: DEV_ISSUER, mail });
-  const form = (body: Record<string, string>) => ({
-    method: 'POST',
-    headers: { Origin: cfg.portalUrl, 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(body).toString(),
-  });
-  const signIn = async (email: string) => {
-    const res = await app.request('/login', form({ email, mfa: 'on' }));
-    return { Cookie: res.headers.get('set-cookie')!.split(';')[0] };
-  };
-  const post = async (h: Record<string, string>, path: string, body: Record<string, string> = {}) => {
-    const r = form(body);
-    return app.request(path, { ...r, headers: { ...r.headers, ...h } });
-  };
-  const page = async (h: Record<string, string>, path: string) => (await app.request(path, { headers: h })).text();
-  const id = (email: string) => ({ iss: DEV_ISSUER, sub: email });
-  return { app, db, sent, signIn, post, page, id };
-}
+const setup = () => devPortal();
 
 test('the first admin: ADMIN_EMAIL, only while there are no admins', async () => {
   const { db, signIn, sent } = setup();
@@ -48,7 +20,7 @@ test('the first admin: ADMIN_EMAIL, only while there are no admins', async () =>
   await signIn('boss@x.org');
   assert.deepEqual(db.admins().map((a) => a.sub), ['boss@x.org']);
   assert.ok(db.isMember({ iss: DEV_ISSUER, sub: 'boss@x.org' }), 'admins are members');
-  assert.deepEqual(sent.at(-1), { to: ['boss@x.org'], subject: 'Lab admins changed' });
+  assert.deepEqual([sent.at(-1)!.to, sent.at(-1)!.subject], [['boss@x.org'], 'Lab admins changed']);
   assert.throws(() => checkAdmins(new Db(':memory:'), ''), /ADMIN_EMAIL/, 'no admins and no ADMIN_EMAIL: refused');
   assert.doesNotThrow(() => checkAdmins(db, ''), 'once there are admins, ADMIN_EMAIL is not needed');
 });
@@ -165,6 +137,8 @@ test('a database of v0.1.1 (version 3): institution, department and the admins a
     CREATE TABLE users (iss TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, email_verified INTEGER NOT NULL, name TEXT,
       first_login INTEGER NOT NULL, last_login INTEGER NOT NULL, PRIMARY KEY (iss, sub));
     CREATE TABLE members (iss TEXT NOT NULL, sub TEXT NOT NULL, added_by TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (iss, sub));
+    CREATE TABLE invitations (email TEXT PRIMARY KEY, name TEXT NOT NULL, added_by TEXT NOT NULL, added_at INTEGER NOT NULL);
+    CREATE TABLE logins (state TEXT PRIMARY KEY);
     CREATE TABLE sessions (id TEXT PRIMARY KEY, iss TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL,
       email_verified INTEGER NOT NULL, has_mfa INTEGER NOT NULL, auth_at INTEGER NOT NULL, step_up_at INTEGER NOT NULL, id_token TEXT NOT NULL,
       refresh_token TEXT NOT NULL, checked_at INTEGER NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
@@ -180,25 +154,12 @@ test('a database of v0.1.1 (version 3): institution, department and the admins a
   assert.equal(db.getUser({ iss: 'i', sub: 's' })?.institution, 'VU');
   db.addAdmin({ iss: 'i', sub: 's' }, 'test');
   assert.ok(db.isAdmin({ iss: 'i', sub: 's' }));
-  assert.doesNotThrow(() => new Db(file), 'and it opens again as version 4');
+  assert.doesNotThrow(() => new Db(file), 'and it opens again');
 });
 
-test('a new second factor: the overview offers to confirm it, without signing out; back from the account page', async () => {
-  const { app, db, signIn, page, post } = setup();
+test('the way back from the account page; the switch for the request emails', async () => {
+  const { app, signIn, page } = setup();
   const boss = await signIn('boss@x.org');
-  db.upsertUser({ iss: DEV_ISSUER, sub: 'plain@x.org' }, 'plain@x.org', true);
-  db.addMember({ iss: DEV_ISSUER, sub: 'plain@x.org' }, 'test');
-  const res = await app.request('/login', {
-    method: 'POST',
-    headers: { Origin: 'http://localhost:3000', 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: 'email=plain%40x.org',
-  });
-  const plain = { Cookie: res.headers.get('set-cookie')!.split(';')[0] };
-  const home = await page(plain, '/');
-  assert.match(home, /Confirm it/);
-  assert.match(home, /href="http:\/\/localhost:3000\/login\?rd=http%3A%2F%2Flocalhost%3A3000%2F&amp;step_up=1"/, 'a fresh sign-in with the second factor');
-  assert.doesNotMatch(await page(boss, '/'), /Confirm it/, 'not for a sign-in with a second factor');
-  assert.match(await page(plain, '/mfa?rd=http%3A%2F%2Flocalhost%3A3000%2F&retried=1'), /That sign-in didn(&#39;|')t use a second factor/);
   const back = await app.request('/callback');
   assert.equal(back.status, 302);
   assert.equal(back.headers.get('location'), '/', '"Back to Lab portal": the callback without a sign-in goes to the overview');
@@ -207,5 +168,4 @@ test('a new second factor: the overview offers to confirm it, without signing ou
   assert.match(admins, /role="switch" aria-checked="true" disabled=""/);
   assert.match(admins, /the only admin who gets them/);
   assert.match(admins, /the last admin/);
-  void post;
 });

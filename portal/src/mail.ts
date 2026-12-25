@@ -3,9 +3,15 @@
 // and to all admins when an admin is added or removed.
 import nodemailer from 'nodemailer';
 import type { Config } from './config.js';
-import type { Db } from './db.js';
+import type { Db, Place } from './db.js';
 
 const HOUR = 3600;
+
+/** For whom and until when, e.g. "as a student (Content analysis), until 2027-06-30" */
+function placeIn(place: Place): string {
+  if (place.type === 'member') return 'as a lab member';
+  return `as a student${place.course ? ` (${place.course})` : ''}${place.ends_at ? `, until ${new Date(place.ends_at * 1000).toLocaleDateString('sv')}` : ''}`;
+}
 
 export class Mail {
   private transport: ReturnType<typeof nodemailer.createTransport> | null;
@@ -78,13 +84,13 @@ export class Mail {
     }
   }
 
-  async invitation(email: string, name: string) {
+  async invitation(email: string, name: string, place: Place) {
     await this.send(
       [email],
       `Invitation to the ${this.cfg.labName}`,
-      `Hello ${name},\n\nYou're invited to become a member of the ${this.cfg.labName}. Sign in on ${this.cfg.portalUrl} ` +
+      `Hello ${name},\n\nYou're invited to use the services of the ${this.cfg.labName}, ${placeIn(place)}. Sign in on ${this.cfg.portalUrl} ` +
         `with this email address (${email}); if you have no account yet, create one there with this address. ` +
-        `Your membership starts at your first sign-in, once the address is verified.\n`,
+        `Your access starts at your first sign-in, once the address is verified.\n`,
     );
   }
 
@@ -103,14 +109,12 @@ export class Mail {
     );
   }
 
-  async welcome(email: string, name: string) {
+  async welcome(email: string, name: string, place: Place) {
     await this.send(
       [email],
       `Welcome to the ${this.cfg.labName}`,
-      `Hello ${name},\n\nYou're now a member of the ${this.cfg.labName}. The lab's services are listed on ${this.cfg.portalUrl}\n` +
-        (this.cfg.accountUrl
-          ? `\nPlease protect your account with a second factor (an authenticator app or a passkey), under Sign-in & security: ${this.cfg.accountUrl}\n`
-          : ''),
+      `Hello ${name},\n\nYou can now use the services of the ${this.cfg.labName}, ${placeIn(place)}. The services are listed on ${this.cfg.portalUrl}\n` +
+        `\nWe recommend two-factor sign-in, to protect your account. Setting it up takes a minute: ${this.cfg.portalUrl}/two-factor\n`,
     );
   }
 }

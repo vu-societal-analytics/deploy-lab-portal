@@ -9,9 +9,13 @@ export type Person = {
   hasMfa: boolean;
 };
 
+/** The kinds of people in the lab: students use the services for students, lab members use those too */
+export type MemberType = 'member' | 'student';
+
 export type Membership = {
   isAdmin: (p: Person) => boolean;
-  isMember: (p: Person) => boolean;
+  /** null: not in the lab (or no longer: their end date has passed) */
+  typeOf: (p: Person) => MemberType | null;
 };
 
 export type Rules = { insecureDisable2fa: boolean };
@@ -20,11 +24,13 @@ export type Decision =
   | { result: 'allow' }
   | { result: 'login' } // not signed in
   | { result: 'not-member' } // signed in, not (yet) a lab member: the portal offers a membership request
+  | { result: 'members-only' } // a student, and the service is for lab members
   | { result: 'not-admin' } // the service is for lab admins only
   | { result: 'mfa' }; // the service requires a second factor: sign in again with it
 
-export function isLabMember(p: Person, m: Membership): boolean {
-  return m.isAdmin(p) || m.isMember(p);
+/** Admins are lab members too */
+export function kindOf(p: Person, m: Membership): MemberType | null {
+  return m.isAdmin(p) ? 'member' : m.typeOf(p);
 }
 
 export function decide(service: Service, person: Person | null, m: Membership, rules: Rules): Decision {
@@ -32,8 +38,10 @@ export function decide(service: Service, person: Person | null, m: Membership, r
   if (!person) return { result: 'login' };
   if (service.access === 'admins') {
     if (!m.isAdmin(person)) return { result: 'not-admin' };
-  } else if (!isLabMember(person, m)) {
-    return { result: 'not-member' };
+  } else {
+    const kind = kindOf(person, m);
+    if (!kind) return { result: 'not-member' };
+    if (service.access === 'members' && kind !== 'member') return { result: 'members-only' };
   }
   if (service.mfa === 'required' && !person.hasMfa && !rules.insecureDisable2fa) return { result: 'mfa' };
   return { result: 'allow' };

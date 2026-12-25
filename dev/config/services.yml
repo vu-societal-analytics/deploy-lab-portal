@@ -18,6 +18,18 @@ services:
     upstream: 127.0.0.1:8003
     access: admins
     mfa: required
+  decide:
+    name: Decision model
+    description: Classifies texts, from R. Doesn't write any
+    upstream: 127.0.0.1:8004
+    access: students
+    web: false
+    api: [/v1/systemone]
+
+# The limits for API keys: "student" and "member" are the defaults, an admin can give someone another plan
+plans:
+  student: {per_minute: 60, per_day: 5000}
+  large: {name: Large, per_minute: 300, per_day: 100000}
 
 # Sites elsewhere, shown on the portal (show: everyone also shows them to people who aren't members)
 links:

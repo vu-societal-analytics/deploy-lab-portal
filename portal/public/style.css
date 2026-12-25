@@ -177,6 +177,9 @@ table.log td { font-size: 0.85rem; padding: 0.35rem 0.75rem; }
   td { display: block; border-bottom: none; }
   tr { display: block; border-bottom: 1px solid var(--sal-line); }
   td.actions { text-align: left; }
+  /* A table with a header row stays a table */
+  table.grid tr { display: table-row; }
+  table.grid td { display: table-cell; border-bottom: 1px solid var(--sal-line); }
 }
 
 .note {
@@ -195,3 +198,30 @@ details.batch form { margin-top: 0.75rem; }
 label.check { display: flex; gap: 0.5rem; align-items: flex-start; }
 label.check input { width: auto; margin-top: 0.3rem; }
 .note ul { margin: 0.5rem 0 0; }
+
+/* Forms with several fields, and choices */
+.panel { background: #fff; border: 1px solid var(--sal-line); border-radius: 8px; padding: 1rem 1.25rem; margin: 0.5rem 0 1rem; }
+.panel button { justify-self: start; }
+.panel .inline label { flex: 1 1 200px; }
+fieldset { border: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
+fieldset.types { display: flex; flex-wrap: wrap; gap: 0.4rem 1.25rem; }
+fieldset legend { padding: 0; margin-bottom: 0.3rem; font-size: 0.95rem; }
+select { font: inherit; width: 100%; padding: 0.45rem 0.6rem; border: 1px solid var(--sal-line); border-radius: 6px; background: #fff; }
+.buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+.buttons form { margin: 0; }
+.button.secondary { background: #fff; color: var(--sal-blue); }
+.button.secondary:hover { background: #eef6fb; color: var(--sal-blue-dark); }
+button.small { padding: 0.25rem 0.7rem; font-size: 0.9rem; }
+.filter { margin: 0 0 1rem; }
+.filter a[aria-current] { color: var(--sal-ink); font-weight: 600; text-decoration: none; }
+.choice { border-top: 1px solid var(--sal-line); padding: 0.25rem 0 1rem; }
+.choice h2 { margin-top: 0.75rem; }
+
+/* Two-factor sign-in is advice, not a warning */
+.advice { background: #e8f4fb; border-color: #a9d3ee; }
+
+/* API keys and examples */
+th { text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--sal-line); font-size: 0.85rem; color: var(--sal-muted); font-weight: 600; }
+pre { background: #f2f6f9; border: 1px solid var(--sal-line); border-radius: 6px; padding: 0.75rem 1rem; overflow-x: auto; font-size: 0.88rem; margin: 0.5rem 0; }
+pre.key { font-size: 1rem; background: #fff; }
+.note pre { white-space: pre-wrap; overflow-wrap: anywhere; }

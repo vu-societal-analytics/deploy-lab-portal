@@ -5,6 +5,20 @@ import type { Redirect, Service } from './settings.js';
 /** Headers the portal sets for the services: always removed from incoming requests, so they can't be forged. */
 export const AUTH_HEADERS = ['X-Auth-Request-Email', 'X-Auth-Request-User'];
 
+/** The same headers spelled with an underscore: some servers read - and _ as the same character */
+const LOOKALIKES = ['X_Auth*', 'X-Auth_*', 'X-Auth-Request_*'];
+
+/** The limits of an API key, from the portal's answer to forward_auth: Caddy adds them to the service's answer */
+export const LIMIT_HEADERS = ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'];
+
+/** Nothing of the portal's own credentials reaches a service: not the login cookie (with it, a service could act as
+ *  its visitors everywhere in the lab), and not an API key made in the portal */
+const WITHOUT_CREDENTIALS = [
+  'request_header @key -Authorization',
+  'request_header Cookie `;\\s*lab_session=[^;]*` ""',
+  'request_header Cookie `^\\s*lab_session=[^;]*(;\\s*)?` ""',
+];
+
 /** The admins' own Caddy configuration (config/caddy/ on the server, mounted into Caddy's container) */
 export const LOCAL_SITES = '/etc/caddy-local/*.caddy';
 
@@ -33,29 +47,43 @@ export function renderCaddyfile(services: Service[], o: CaddyOptions, redirects:
   out.push(`\t# The authorization endpoint is only for Caddy itself`);
   out.push(`\t@auth path /auth /auth/*`);
   out.push(`\trespond @auth 404`);
+  // No form is larger than 1 MB. Caddy refuses it by the announced size: when the portal refuses while Caddy is still
+  // passing it on, the visitor can get a broken connection instead of the 413. max_size: when no size is announced
+  out.push(`\t@large header_regexp Content-Length ^[0-9]{7,}$`);
+  out.push(`\trespond @large 413`);
+  out.push(`\trequest_body {`, `\t\tmax_size 1MB`, `\t}`);
   out.push(`\treverse_proxy ${o.portalUpstream}`);
   out.push(`}`);
   for (const s of services) {
     out.push('');
     out.push(`# ${s.name}: ${s.access === 'public' ? 'no lab login' : `lab login (${s.access}, second factor ${s.mfa})`}`);
     out.push(`${s.host} {`);
-    for (const h of AUTH_HEADERS) out.push(`\trequest_header -${h}`);
+    for (const h of [...AUTH_HEADERS, ...LOOKALIKES, ...LIMIT_HEADERS]) out.push(`\trequest_header -${h}`);
     if (s.maxUpload) out.push(`\trequest_body {`, `\t\tmax_size ${s.maxUpload}`, `\t}`);
-    if (s.access === 'public') {
-      out.push(proxy(s, '\t'));
-    } else {
-      out.push(`\thandle {`);
+    out.push(`\t@key header_regexp Authorization (?i)^bearer\\s+lab_`);
+    // route: in this order (Caddy otherwise sorts the directives itself)
+    // A proxy drops the headers that Connection names: with it, a visitor could reach the service without an identity
+    out.push(`\t@drops header_regexp Connection (?i)x-auth-request`);
+    out.push(`\troute {`);
+    out.push(`\t\trespond @drops 400`);
+    if (s.access !== 'public') {
+      const api = s.apiPaths.length > 0;
       out.push(`\t\tforward_auth ${o.portalUpstream} {`);
       out.push(`\t\t\turi /auth`);
-      out.push(`\t\t\tcopy_headers ${AUTH_HEADERS.join(' ')}`);
+      out.push(`\t\t\tcopy_headers ${[...AUTH_HEADERS, ...(api ? LIMIT_HEADERS : [])].join(' ')}`);
       out.push(`\t\t}`);
-      out.push(proxy(s, '\t\t'));
-      out.push(`\t}`);
+      if (api) {
+        out.push(`\t\t# How much of the limit is left (refused requests get these headers from the portal itself)`);
+        for (const h of LIMIT_HEADERS) out.push(`\t\theader @key >${h} {http.request.header.${h}}`);
+      }
     }
+    for (const line of WITHOUT_CREDENTIALS) out.push(`\t\t${line}`);
+    out.push(proxy(s, '\t\t'));
+    out.push(`\t}`);
     // The service isn't running (Caddy can't connect): browsers get the portal's explanation, other clients a short error
     out.push(`\t# Not running: the portal explains, instead of Caddy's bare error`);
     out.push(`\thandle_errors 502 503 504 {`);
-    out.push(`\t\t@page method GET`);
+    out.push(`\t\t@page {`, `\t\t\tmethod GET`, `\t\t\theader Accept *text/html*`, `\t\t}`);
     out.push(`\t\tredir @page https://${o.labDomain}/unavailable?service=${s.id} 302`);
     out.push(`\t\trespond "This service is not running at the moment" 503`);
     out.push(`\t}`);
