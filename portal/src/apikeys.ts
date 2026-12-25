@@ -23,9 +23,9 @@ export function keyFrom(authorization: string | undefined): string | undefined {
 }
 
 /** Whether a request (its path and query, as Caddy received them) is on one of the service's API paths. Paths that a
- *  service could read differently than the portal does (encoded characters, .., //) are never API paths. */
+ *  service could read differently than the portal does (encoded characters, .., //, ;) are never API paths. */
 export function isApiPath(service: Service, uri: string): boolean {
   const path = uri.split(/[?#]/, 1)[0];
-  if (!/^\/[A-Za-z0-9._~\/:@!$&'()*+,;=-]*$/.test(path) || path.includes('//') || /(^|\/)\.\.?(\/|$)/.test(path)) return false;
+  if (!/^\/[A-Za-z0-9._~\/:@!$&'()*+,=-]*$/.test(path) || path.includes('//') || /(^|\/)\.\.?(\/|$)/.test(path)) return false;
   return service.apiPaths.some((p) => (p.endsWith('/*') ? path.startsWith(p.slice(0, -1)) : path === p));
 }

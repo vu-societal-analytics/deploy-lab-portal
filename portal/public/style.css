@@ -177,6 +177,9 @@ table.log td { font-size: 0.85rem; padding: 0.35rem 0.75rem; }
   td { display: block; border-bottom: none; }
   tr { display: block; border-bottom: 1px solid var(--sal-line); }
   td.actions { text-align: left; }
+  /* A table with a header row stays a table */
+  table.grid tr { display: table-row; }
+  table.grid td { display: table-cell; border-bottom: 1px solid var(--sal-line); }
 }
 
 .note {
@@ -221,3 +224,4 @@ button.small { padding: 0.25rem 0.7rem; font-size: 0.9rem; }
 th { text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--sal-line); font-size: 0.85rem; color: var(--sal-muted); font-weight: 600; }
 pre { background: #f2f6f9; border: 1px solid var(--sal-line); border-radius: 6px; padding: 0.75rem 1rem; overflow-x: auto; font-size: 0.88rem; margin: 0.5rem 0; }
 pre.key { font-size: 1rem; background: #fff; }
+.note pre { white-space: pre-wrap; overflow-wrap: anywhere; }

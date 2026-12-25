@@ -1,4 +1,4 @@
-# Tests the portal on every push and pull request, and on a version tag (v1.2.3) publishes its image
+# Tests the portal (unit tests, and the end-to-end test) on every push and pull request, and on a version tag (v1.2.3) publishes its image
 # to the GitHub Container Registry: ghcr.io/vu-societal-analytics/lab-portal:1.2.3 (and :1.2).
 name: Test and publish
 
@@ -29,8 +29,25 @@ jobs:
       - run: npx tsc --noEmit
       - run: npm test
 
-  image:
+  # The whole chain in a browser: Keycloak, the portal's image, and Caddy
+  e2e:
     needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: test/e2e
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: npm install
+      - run: npx playwright install --with-deps chromium
+      - run: ./run.sh
+
+  image:
+    needs: [test, e2e]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

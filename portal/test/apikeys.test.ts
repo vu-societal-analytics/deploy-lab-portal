@@ -210,6 +210,6 @@ test('the key in a header, and the paths of an API', () => {
   for (const other of [undefined, '', 'Bearer sk-abc', 'Basic lab_abc', 'lab_abc']) assert.equal(keyFrom(other), undefined);
   const [, whisper] = parseServices(SERVICES.slice(0, SERVICES.indexOf('plans:')), 'x.org');
   assert.ok(isApiPath(whisper, '/api/') && isApiPath(whisper, '/api/a/b.txt?q=1'));
-  for (const bad of ['/api', '/apis', '/api/../admin', '/api/..', '/api/./x', '/api//x', '/api/%2e%2e/admin', '/api/\\..\\admin', 'api/x', ''])
+  for (const bad of ['/api', '/apis', '/api/../admin', '/api/..', '/api/./x', '/api/..;/admin', '/api//x', '/api/%2e%2e/admin', '/api/\\..\\admin', 'api/x', ''])
     assert.equal(isApiPath(whisper, bad), false, bad);
 });

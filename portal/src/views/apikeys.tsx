@@ -163,7 +163,7 @@ export function ApiKeysPage(props: {
             Plan: {plan.name}. The limits are for all your keys together. Over a limit, a service answers with status 429 and the header{' '}
             <code>Retry-After</code>: the number of seconds to wait.
           </p>
-          <table>
+          <table class="grid">
             <tr>
               <th>Service</th>
               <th>Per minute</th>

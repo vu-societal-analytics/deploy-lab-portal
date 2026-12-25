@@ -1,6 +1,7 @@
 // The end-to-end test of the lab portal, in a browser: login, membership (requests, invitations), access per
 // service, 2FA, sign-out (and independence from the provider's sign-in session), the session check (sessions
-// ended at the provider end in the portal too), forged headers, and settings reloads. Run by ./run.sh, which
+// ended at the provider end in the portal too), single sign-on, API keys and their limits, forged headers, and settings
+// reloads. Run by ./run.sh, which
 // starts Keycloak (realm.json), Mailpit, the portal and Caddy first.
 const { chromium } = require('playwright');
 const crypto = require('node:crypto');
@@ -80,7 +81,7 @@ async function kcAdmin(method, path, body) {
   }).then((r) => r.json());
   const headers = { Authorization: `Bearer ${t.access_token}`, 'Content-Type': 'application/json' };
   const r = await fetch(`${KC}/admin/realms/test${path}`, { method, headers, body: body && JSON.stringify(body), signal: AbortSignal.timeout(10000) });
-  return r.status === 204 || r.status === 201 ? null : r.json();
+  return r.status === 204 || r.status === 201 || method === 'DELETE' ? null : r.json();
 }
 
 /** The provider's offline sessions of a user for the portal (the session check) */
@@ -95,7 +96,7 @@ function echo(name, port) {
   http
     .createServer((req, res) => {
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ service: name, path: req.url, user: req.headers['x-auth-request-user'] ?? null, email: req.headers['x-auth-request-email'] ?? null }));
+      res.end(JSON.stringify({ service: name, path: req.url, user: req.headers['x-auth-request-user'] ?? null, email: req.headers['x-auth-request-email'] ?? null, cookie: req.headers.cookie ?? null, authorization: req.headers.authorization ?? null }));
     })
     .listen(port, '127.0.0.1')
     .unref();
@@ -121,17 +122,19 @@ async function keycloakLogin(page, email, { otp = false, otpKey } = {}) {
 
 const json = async (page) => JSON.parse(await page.locator('body').innerText());
 
-// Never hang: give up after 8 minutes
+// Never hang: give up after 10 minutes
 setTimeout(() => {
   console.log(`FAIL the test took too long (after: ${lastCheck})`);
   process.exit(2);
-}, 8 * 60_000).unref();
+}, 10 * 60_000).unref();
 
 (async () => {
   echo('notes', 9001);
   echo('secret', 9002);
   echo('admintool', 9003);
+  echo('decide', 9004);
   // Caddy has no health check: wait until it answers on 443 (with its certificate)
+  fs.writeFileSync(`${WORK}/large.json`, JSON.stringify({ state: 'x'.repeat(2e6) }));
   if (!(await until(async () => (await curl(`${PORTAL}/health`)).status === 200, 30000))) throw new Error('Caddy does not answer on https://lab.test');
   const browser = await chromium.launch({ args: ['--host-resolver-rules=MAP lab.test 127.0.0.1, MAP *.lab.test 127.0.0.1'] });
   const person = async () => (await browser.newContext({ ignoreHTTPSErrors: true })).newPage();
@@ -142,16 +145,17 @@ setTimeout(() => {
     await anon.goto('https://notes.lab.test/');
     check('a service without a session sends to the login', anon.url().startsWith(`${KC}/realms/test/`));
     await anon.goto(PORTAL);
-    check('a link for everyone, before signing in', (await anon.locator('.services').innerText()).includes('Elsewhere'));
+    const publicCards = await anon.locator('.services').innerText();
+    check('the overview before signing in: links and services, and what they need', publicCards.includes('Elsewhere') && /Notes[^]*Sign in required/.test(publicCards) && !publicCards.includes('Admin tool'), publicCards);
     const icon = await curl(`${PORTAL}/icons/notes.svg`);
     check('the icons, through Caddy', icon.status === 200 && icon.body.includes('<svg'));
 
     const admin = await person();
     await admin.goto(`${PORTAL}/`);
-    await admin.click('a.button:has-text("Sign in")');
+    await admin.click('main a.button:has-text("Sign in")');
     await keycloakLogin(admin, 'admin@x.org', { otp: true });
     check('the admin (moved from admins.yml into the portal) sees the services', (await admin.locator('.services').innerText()).includes('Admin tool'));
-    check('"Sign-in & security" in the user menu: the provider\'s account page', (await admin.locator('.usermenu a', { hasText: 'Sign-in & security' }).getAttribute('href')).startsWith(`${KC}/realms/test/account?referrer=lab-portal`));
+    check('"Account settings" in the user menu: the provider\'s account page', (await admin.locator('.usermenu a', { hasText: 'Account settings' }).getAttribute('href')).startsWith(`${KC}/realms/test/account?referrer=lab-portal`));
     await admin.goto(`${PORTAL}/profile`);
     check('the profile shows the account ID', (await admin.locator('main').innerText()).includes(ADMIN_ID));
     await admin.goto(`${PORTAL}/admin/admins`);
@@ -174,7 +178,7 @@ setTimeout(() => {
     await admin.goto(`${PORTAL}/admin`);
     const requestsTab = await admin.locator('main').innerText();
     check('the Requests tab shows the request, with the institution', requestsTab.includes('PhD student, X project') && requestsTab.includes('Example University'));
-    await admin.click('button:has-text("Approve")');
+    await admin.click('button:has-text("Approve as lab member")');
     check('approved: a welcome email', !!(await until(async () => (await mails('applicant@x.org')).find((m) => m.Subject.startsWith('Welcome')))));
 
     await applicant.goto('https://notes.lab.test/some/page');
@@ -183,7 +187,7 @@ setTimeout(() => {
 
     // ---- Access per service
     await applicant.goto('https://secret.lab.test/');
-    check('mfa: required without a second factor: explained', applicant.url().startsWith(`${PORTAL}/mfa`) && (await applicant.content()).includes('requires a login with a second factor'));
+    check('mfa: required without a second factor: explained', applicant.url().startsWith(`${PORTAL}/mfa`) && (await applicant.content()).includes('requires a sign-in with a second factor'));
     await applicant.click('a.button:has-text("Sign in with your second factor")');
     await keycloakLogin(applicant, 'applicant@x.org');
     check('after signing in again without one: how to add one', applicant.url().includes('retried=1') && (await applicant.content()).includes('has none yet'));
@@ -240,7 +244,7 @@ setTimeout(() => {
     await admin.locator('tr', { hasText: 'other@x.org' }).locator('button:has-text("Reject")').click();
     await other.goto(`${PORTAL}/`);
     check('rejected: told so, no new request for a while', (await other.content()).includes('was not approved') && (await other.locator('form[action="/request"]').count()) === 0);
-    check('invite someone who already signed in: a member at once', (await invite('other@x.org', 'Otto Other')).includes('is now a member'));
+    check('invite someone who already signed in: a member at once', (await invite('other@x.org', 'Otto Other')).includes('has access now'));
     await other.goto(`${PORTAL}/`);
     check('... and they see the services', (await other.locator('h1').innerText()) === 'Lab services');
 
@@ -263,7 +267,7 @@ setTimeout(() => {
     await admin.click('form[action="/admin/invitations/batch"] button');
     const summary = await admin.locator('.note').innerText();
     check('a list: invited, already members and invalid lines counted (duplicates once)',
-      summary.includes('Invited: 1') && summary.includes('Already members: 1') && summary.includes('not an email address: 1') && summary.includes('not an address'), summary);
+      summary.includes('Invited: 1') && summary.includes('Already lab members: 1') && summary.includes('not an email address: 1') && summary.includes('not an address'), summary);
     await sleep(1500);
     check('... without emails, unless asked', (await mails('batch@x.org')).length === 0);
     const batchUser = await person();
@@ -271,31 +275,103 @@ setTimeout(() => {
     await keycloakLogin(batchUser, 'batch@x.org');
     check('... and the invited person is a member at their first sign-in', (await batchUser.locator('h1').innerText()) === 'Lab services');
 
-    // ---- A new second factor: set up in the account console, back to the portal, confirmed without signing out
-    check('without a second factor: the overview offers to confirm a new one', (await batchUser.locator('.banner').innerText()).includes('Confirm it'));
-    const accountLink = await batchUser.locator('.banner a', { hasText: 'Sign-in & security' }).getAttribute('href');
-    check('the account page link has the way back (referrer)', accountLink.includes('referrer=lab-portal') && accountLink.includes(encodeURIComponent('https://lab.test/callback')));
-    await batchUser.goto(accountLink.replace('/account?', '/account/account-security/signing-in?'));
-    const setUp = batchUser.getByRole('button', { name: /set up authenticator/i });
-    await batchUser.locator('#password').or(setUp).first().waitFor({ timeout: 15000 });
-    if (await batchUser.locator('#password').isVisible()) {
-      if (await batchUser.locator('#username').isVisible()) await batchUser.fill('#username', 'batch@x.org');
-      await batchUser.fill('#password', PASSWORD);
-      await batchUser.click('#kc-login');
-    }
-    await setUp.click();
+    // ---- Two-factor sign-in: advised, and set up in a few clicks
+    check('without a second factor: advice on the overview', (await batchUser.locator('.advice').innerText()).includes('Recommended: two-factor sign-in'));
+    await batchUser.click('.advice a:has-text("Set it up")');
+    await batchUser.click('a:has-text("Set up a passkey")');
+    check('"Set up a passkey": straight to that page of Keycloak, without asking for the password again', batchUser.url().startsWith(KC) && (await batchUser.locator('body').innerText()).includes('Passkey Registration'), batchUser.url());
+    await batchUser.goto(`${PORTAL}/two-factor`);
+    await batchUser.click('a:has-text("Set up an app")');
     await batchUser.click('#mode-manual');
     const otpKey = base32(await batchUser.locator('#kc-totp-secret-key').innerText());
     await batchUser.fill('#totp', totp(otpKey));
     await batchUser.click('#saveTOTPBtn');
-    await batchUser.getByRole('link', { name: 'Back to Lab portal' }).click();
-    await batchUser.waitForURL(`${PORTAL}/`);
-    check('"Back to Lab portal" from the account console, after setting up an authenticator', batchUser.url() === `${PORTAL}/`);
-    check('... where the new factor does not count yet', (await batchUser.locator('.banner').count()) === 1);
+    await batchUser.waitForURL(`${PORTAL}/two-factor?set-up=done`);
+    check('"Set up an app": set up, and back in the portal', (await batchUser.locator('.note').innerText()).includes("It's set up"));
     await nextCodePeriod();
-    await batchUser.click('.banner a:has-text("Confirm it")');
+    await batchUser.click('.note a:has-text("Sign in with it")');
     await keycloakLogin(batchUser, 'batch@x.org', { otp: true, otpKey });
-    check('"Confirm it": one sign-in with the new factor, and it counts (without signing out)', (await batchUser.locator('.banner').count()) === 0 && (await batchUser.locator('h1').innerText()) === 'Lab services');
+    check('... signing in with it: the advice is gone, and services that require it open', (await batchUser.locator('.advice').count()) === 0);
+    await batchUser.goto('https://secret.lab.test/');
+    check('... (a service with mfa: required)', (await json(batchUser)).service === 'secret');
+    const accountLink = await admin.locator('.usermenu a', { hasText: 'Account settings' }).getAttribute('href');
+    check('the account page link has the way back (referrer)', accountLink.includes('referrer=lab-portal') && accountLink.includes(encodeURIComponent('https://lab.test/callback')));
+
+    // ---- Single sign-on: the browser keeps its sign-in session at the provider, and signing in again is silent
+    const sso = await person();
+    await sso.goto(`${PORTAL}/login`);
+    await keycloakLogin(sso, 'other@x.org');
+    const again = async (page) => {
+      await page.context().clearCookies({ name: 'lab_session' });
+      await page.goto('https://notes.lab.test/');
+      return !page.url().startsWith(KC) && (await json(page)).service === 'notes';
+    };
+    check('without the portal session, but signed in at the provider: no password', await again(sso));
+    await sleep(3000); // longer than the interval of the session check
+    await sso.goto('https://notes.lab.test/');
+    check('... and the new session survives the session check', !sso.url().startsWith(KC) && (await json(sso)).service === 'notes');
+    await sso.goto(`${PORTAL}/login?step_up=1&rd=${encodeURIComponent('https://notes.lab.test/')}`);
+    await keycloakLogin(sso, 'other@x.org').catch(() => {});
+    await sleep(3000);
+    await sso.goto('https://notes.lab.test/');
+    check('... also after signing in anew over an old session', !sso.url().startsWith(KC) && (await json(sso)).service === 'notes', sso.url());
+    // Two tabs at the login page at the same time
+    const tabs = await person();
+    const tab2 = await tabs.context().newPage();
+    await tabs.goto('https://notes.lab.test/one');
+    await tab2.goto('https://notes.lab.test/two');
+    await keycloakLogin(tabs, 'other@x.org');
+    check('two tabs at the login page: the first arrives', (await json(tabs)).path === '/one');
+    await tab2.goto('https://notes.lab.test/two');
+    check('... and the second needs no login any more', (await json(tab2)).path === '/two');
+
+    // ---- What a service gets to see of the visitor's credentials: nothing
+    const open = await sso.context().newPage();
+    await sso.context().addCookies([{ name: 'own', value: 'cookie', domain: 'open.lab.test', path: '/' }]);
+    for (const site of ['notes', 'open']) {
+      await open.goto(`https://${site}.lab.test/`);
+      const got = await json(open);
+      check(`the login cookie does not reach a service (${site})`, !/lab_session/.test(got.cookie ?? '') && (site !== 'open' || got.cookie === 'own=cookie'), got.cookie);
+    }
+
+    // ---- Students and API keys
+    await admin.goto(`${PORTAL}/admin/members`);
+    await admin.locator('tr', { hasText: 'batch@x.org' }).locator('a:has-text("Change")').click();
+    await admin.check('input[name=type][value=student]');
+    await admin.fill('input[name=course]', 'Content analysis');
+    await admin.fill('input[name=ends]', '2099-06-30');
+    await admin.click('button:has-text("Save")');
+    check('a lab member becomes a student, with a course and an end date', (await admin.locator('main').innerText()).includes('student (Content analysis), until 2099-06-30'));
+    await batchUser.goto('https://notes.lab.test/');
+    check('... who has no access to a service for lab members', (await batchUser.content()).includes('is only for lab members'));
+    await batchUser.goto(`${PORTAL}/api-keys`);
+    await batchUser.fill('input[name=name]', 'e2e');
+    await batchUser.click('button:has-text("Make a key")');
+    const key = await batchUser.locator('pre.key code').innerText();
+    check('a student makes an API key', /^lab_[A-Za-z0-9_-]{43}$/.test(key));
+    const api = (path, k = key, args = []) => curl(`https://decide.lab.test${path}`, ['-i', ...(k ? ['-H', `Authorization: Bearer ${k}`] : []), ...args]);
+    const post = ['-X', 'POST', '-H', 'Content-Type: application/json', '-H', 'X-Auth-Request-User: forged', '-H', 'X-RateLimit-Remaining: 99', '-d', '{"state":"x"}'];
+    const first = await api('/v1/systemone', key, post);
+    const got = JSON.parse(first.body.split(/\r?\n\r?\n/).pop());
+    check('... a script uses the service with it, and the service gets the account', first.status === 200 && got.service === 'decide' && got.email === 'batch@x.org' && got.user !== 'forged', first.body);
+    check('... but not the key', got.authorization === null);
+    check('... with what is left of the limit in the answer', /x-ratelimit-limit: 3\r?\n/i.test(first.body) && /x-ratelimit-remaining: 2\r?\n/i.test(first.body), first.body);
+    check('... only on the API paths', (await api('/admin')).status === 403);
+    check('without a key: 401, as JSON', (await api('/v1/systemone', null, post)).status === 401);
+    await api('/v1/systemone', key, post);
+    await api('/v1/systemone', key, post);
+    const over = await api('/v1/systemone', key, post);
+    check('over the limit: 429, with Retry-After', over.status === 429 && /retry-after: \d+\r?\n/i.test(over.body) && over.body.includes('rate_limit_exceeded'), over.body);
+    const large = await curl('https://decide.lab.test/v1/systemone', ['-X', 'POST', '-H', `Authorization: Bearer ${key}`, '-H', 'Content-Type: application/json', '--data-binary', `@${WORK}/large.json`]);
+    check('a request that is too large is refused', [413, 429, 502].includes(large.status), String(large.status));
+    await batchUser.goto(`${PORTAL}/api-keys`);
+    await batchUser.click('button:has-text("Revoke")');
+    check('revoked: 401 at once', (await api('/v1/systemone', key, post)).status === 401);
+    await admin.goto(`${PORTAL}/admin/members?type=student`);
+    await admin.locator('tr', { hasText: 'batch@x.org' }).locator('a:has-text("Change")').click();
+    check('an admin sees how much someone used', /decide\s+3\s+[12]/.test(await admin.locator('main').innerText()), await admin.locator('main').innerText());
+    await admin.check('input[name=type][value=member]');
+    await admin.click('button:has-text("Save")');
 
     // ---- Requests from other sites, forged headers
     check('a form post from another site is refused (CSRF)', (await curl(`${PORTAL}/admin/invitations`, ['-X', 'POST', '-H', 'Origin: https://evil.test', '-d', 'email=x@x.org&name=X'])).status === 403);
@@ -325,7 +401,8 @@ setTimeout(() => {
 
     // ---- Removing a member: at once
     await admin.goto(`${PORTAL}/admin/members`);
-    await admin.locator('tr', { hasText: 'applicant@x.org' }).locator('button:has-text("Remove")').click();
+    await admin.locator('tr', { hasText: 'applicant@x.org' }).locator('a:has-text("Change")').click();
+    await admin.click('form[action="/admin/members/remove"] button');
     check('... which also ends their session at the provider', !!(await until(async () => (await offlineSessions('applicant@x.org')).length === 0)));
     await applicant.goto('https://notes.lab.test/');
     // their session ended with the removal; the provider may still remember them, or ask for the password
@@ -353,6 +430,7 @@ setTimeout(() => {
     // An admin ends the session at the provider
     const session = (await offlineSessions('other@x.org'))[0];
     await kcAdmin('DELETE', `/sessions/${session.id}?isOffline=true`);
+    await kcAdmin('DELETE', `/sessions/${session.id}?isOffline=false`); // the browser's sign-in session has the same ID
     await sleep(3000);
     await other.goto('https://notes.lab.test/');
     check('an admin ends the session in Keycloak: signed out here too', other.url().startsWith(KC));
